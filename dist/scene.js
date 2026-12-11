@@ -5,8 +5,9 @@
   const stop = (at, color) => ({ at, color });
   const defaults = Object.freeze({
     aurora: true, gradient: [stop(0, "#14e48f"), stop(32, "#199c9f"), stop(100, "#34489d")],
-    auroraCount: 1, lowerSoftness: 0.14, upperSoftness: 0.83, streakDensity: 16, gapDensity: 8, gapDepth: 0.48,
-    opacity: 0.87, ribbons: 2, wave: 0.72, speed: 0.55,
+    auroraCount: 1, lowerSoftness: 0.14, upperSoftness: 0.83, curtainDensity: 1,
+    streakDensity: 16, gapDensity: 8, gapDepth: 0.48,
+    opacity: 0.87, ribbons: 2, horizontalStretch: 1, verticalStretch: 1, wave: 0.72, speed: 0.55,
     stars: true, starColor: "#dceaff", count: 1800, brightness: 0.86, size: 0.10, twinkle: 0.48, seed: 2024,
     zenith: "#070d22", horizon: "#203a55", nadir: "#08121e",
     planet: false, planetTexture: ""
@@ -26,7 +27,8 @@
 
   const ranges = Object.freeze({
     auroraCount: [1, 4, 1], lowerSoftness: [0, 1, 0.01], upperSoftness: [0, 1, 0.01],
-    streakDensity: [0, 24, 1], gapDensity: [0, 24, 1], gapDepth: [0, 1, 0.01],
+    curtainDensity: [0.25, 4, 0.01], streakDensity: [0, 24, 1], gapDensity: [0, 24, 1], gapDepth: [0, 1, 0.01],
+    horizontalStretch: [0.25, 4, 0.01], verticalStretch: [0.25, 4, 0.01],
     opacity: [0, 1, 0.01], ribbons: [1, 5, 1], wave: [0, 1.6, 0.01], speed: [0, 2, 0.01],
     count: [0, 4000, 50], brightness: [0, 1, 0.01], size: [0.03, 0.3, 0.01], twinkle: [0, 1, 0.01],
     seed: [0, 2147483647, 1]

@@ -5,12 +5,12 @@
     aurora: {
       move: [["rangeYaw", "轴向方位", "x"], ["rangePitch", "轴向仰角", "y"]],
       rotate: [["rangeRoll", "绕轴旋转", "x"]],
-      scale: [["rangeSweep", "扫过角", "x"], ["rangeOuter", "外角", "y"]]
+      scale: [["rangeSweep", "扫过角", "x"], ["rangeInner", "内角", "y"], ["rangeOuter", "外角", "y"]]
     },
     stars: {
       move: [["rangeYaw", "轴向方位", "x"], ["rangePitch", "轴向仰角", "y"]],
       rotate: [["rangeRoll", "绕轴旋转", "x"]],
-      scale: [["size", "星星角半径", "x"], ["rangeOuter", "范围外角", "y"]]
+      scale: [["size", "星星角半径", "x"], ["rangeInner", "范围内角", "y"], ["rangeOuter", "范围外角", "y"]]
     },
     planet: {
       move: [["rangeYaw", "中心方位", "x"], ["rangePitch", "中心仰角", "y"]],

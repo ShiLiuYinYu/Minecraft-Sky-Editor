@@ -93,9 +93,8 @@
     }
   }
 
-  const percent = value => Math.round(value * 100) + "%";
-  const degrees = value => Number(value.toFixed(2)) + "°";
-  const decimal = value => value.toFixed(2);
+  const percent = "%";
+  const degrees = "°";
   const groups = {
     aurora: {
       title: "极光帷幕", enable: "aurora",
@@ -103,13 +102,16 @@
         { title: "数量与强度", open: true, sliders: [
           ["auroraCount", "极光组数"], ["ribbons", "每组帷幕数"], ["opacity", "强度", percent]
         ] },
+        { title: "帷幕拉伸", open: true, sliders: [
+          ["horizontalStretch", "横向拉伸", percent], ["verticalStretch", "纵向拉伸", percent]
+        ] },
         { title: "边缘与纹理", open: true, sliders: [
           ["lowerSoftness", "下缘模糊度", percent], ["upperSoftness", "上缘模糊度", percent],
-          ["streakDensity", "光栅密度", value => value ? String(value) : "关闭"],
+          ["curtainDensity", "光幕密集度", percent], ["streakDensity", "光栅密度"],
           ["gapDensity", "竖向空隙密度"], ["gapDepth", "空隙深度", percent]
         ] },
         { title: "流动", open: false, sliders: [
-          ["wave", "波动幅度", decimal], ["speed", "流动速度", decimal]
+          ["wave", "波动幅度"], ["speed", "流动速度"]
         ] }
       ]
     },
@@ -342,31 +344,53 @@
     return wrapper;
   }
 
-  function slider([key, label, format = String], ranges = SkyScene.ranges, read = key => selectedObject.properties[key], write = change) {
-    const wrapper = element("label", "slider");
+  function slider([key, label, unit = ""], ranges = SkyScene.ranges, read = key => selectedObject.properties[key], write = change) {
+    const wrapper = element("div", "slider");
     const input = element("input");
-    const output = element("output");
+    const field = element("span", "slider-value");
+    const number = element("input");
     const [min, max, step] = ranges[key];
+    const factor = unit === "%" ? 100 : 1;
+    const displayValue = value => Number((value * factor).toFixed(2));
+    number.type = "number";
+    number.min = displayValue(min);
+    number.max = displayValue(max);
+    number.step = displayValue(step);
+    number.setAttribute("aria-label", label + (unit === "%" ? "（百分比）" : unit ? "（度）" : ""));
     input.type = "range";
     input.setAttribute("aria-label", label);
     input.min = min;
     input.max = max;
     input.step = step;
-    output.setAttribute("aria-hidden", "true");
     function showValue() {
       const value = read(key);
-      const text = format(value);
       input.value = value;
-      output.value = text;
-      input.setAttribute("aria-valuetext", text);
+      number.value = displayValue(value);
+      input.setAttribute("aria-valuetext", displayValue(value) + unit);
       input.style.setProperty("--fill", ((value - min) / (max - min) * 100) + "%");
     }
     sliderUpdates.set(key, showValue);
     showValue();
-    input.addEventListener("input", () => {
-      write(key, Number(input.value));
+    input.addEventListener("input", () => write(key, input.valueAsNumber));
+    number.addEventListener("change", () => {
+      const value = number.valueAsNumber / factor;
+      if (Number.isFinite(value)) {
+        const rounded = Number((Math.round(value / step) * step).toFixed(2));
+        write(key, SkyScene.clamp(rounded, min, max));
+      }
+      showValue();
     });
-    wrapper.append(element("span", "", label), output, input);
+    number.addEventListener("blur", showValue);
+    number.addEventListener("keydown", event => {
+      if (event.key === "Enter") number.blur();
+    });
+    field.append(number);
+    if (unit) {
+      const suffix = element("span", "", unit);
+      suffix.setAttribute("aria-hidden", "true");
+      field.append(suffix);
+    }
+    wrapper.append(element("span", "", label), field, input);
     return wrapper;
   }
 

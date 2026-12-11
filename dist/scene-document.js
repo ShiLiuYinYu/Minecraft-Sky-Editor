@@ -4,8 +4,9 @@
   const fields = {
     sky: ["zenith", "horizon", "nadir"],
     stars: ["stars", "starColor", "count", "brightness", "size", "twinkle", "seed", "starRange"],
-    aurora: ["aurora", "gradient", "auroraCount", "lowerSoftness", "upperSoftness", "streakDensity",
-      "gapDensity", "gapDepth", "opacity", "ribbons", "wave", "speed", "auroraRange"],
+    aurora: ["aurora", "gradient", "auroraCount", "lowerSoftness", "upperSoftness", "curtainDensity", "streakDensity",
+      "gapDensity", "gapDepth", "opacity", "ribbons", "horizontalStretch", "verticalStretch", "wave", "speed",
+      "auroraRange"],
     planet: ["planet", "planetTexture", "planetRange"]
   };
   const cameraDefaults = { yaw: 0, pitch: 17, fov: 52 };
