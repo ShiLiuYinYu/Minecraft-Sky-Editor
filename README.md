@@ -20,10 +20,12 @@
 
 ## 接入 Forge
 
-1. 点击「导出 Java」，填写实际 Mod ID、Java 包名、类名和效果路径。
-2. 下载 Java 文件，或复制 Java 源码或 Markdown 代码块。导出的 Java 内嵌极光着色器和所有设置。把源码放进模组的 `src/main/java/`，目录与包名一致。
-3. 在目标维度使用的维度类型文件 `src/main/resources/data/<namespace>/dimension_type/<name>.json` 中，设置 `"effects": "<mod_id>:<effects_path>"`。如果维度类型由 datagen 生成，请在其生成逻辑中设置相同的 ID。
-4. 用 Java 17 工具链执行 `./gradlew compileJava`。由玩家启动 Forge 客户端进入维度，朝设定的方位角查看极光，再拖动视角比较星星分布及帷幕动画。也可在水中检查原版天空雾效。
+1. 点击「导出 Forge 工程」，填写 Mod ID、Java 包名、场景类名和效果路径。下拉列表可以逐个预览或复制工程文件。
+2. 点击「下载工程 ZIP」并解压。场景类的 `layers` 列表控制绘制顺序。`SkyGradientLayer.java`、`StarfieldLayer.java` 和 `AuroraLayer.java` 分别负责天空渐变、星空和极光。极光着色器位于 `src/main/resources/assets/<mod_id>/shaders/core/sky_workshop/`。
+3. 用 JDK 17 和 Gradle 8.8 在解压后的工程目录运行 `gradle build`。首次构建需要联网下载依赖，模组 JAR 生成在 `build/libs/`。
+4. 运行 `gradle runClient`，创建允许作弊的世界，切换到旁观模式，然后执行 `/execute in <mod_id>:<effects_path> run tp @s 0 150 0` 进入示例维度。
+
+接入已有 Forge 模组时，导出时填写该模组的 Mod ID。将场景类、各效果类及其共用的 `SkyLayer.java`、`SkyMesh.java` 合并到现有工程，再复制极光着色器。在目标维度的 `src/main/resources/data/<namespace>/dimension_type/<name>.json` 中设置 `"effects": "<mod_id>:<effects_path>"`。如果维度类型由 datagen 生成，请在其生成逻辑中设置相同的 ID。
 
 导出的类通过客户端 MOD 事件总线注册 `DimensionSpecialEffects`，并在 `renderSky` 中绘制自定义天空罩、星星和极光。该天空会替换原版太阳、月亮和星星，世界光照仍由维度类型管理。预览里的山脊和镜头设置仅供构图。浏览器投影、游戏雾效和画面设置可能影响实际观感。
 

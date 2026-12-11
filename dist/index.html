@@ -8,7 +8,9 @@
   <link rel="stylesheet" href="styles.css">
   <script defer src="aurora.js"></script>
   <script defer src="scene.js"></script>
+  <script defer src="forge-layers.js"></script>
   <script defer src="export.js"></script>
+  <script defer src="zip.js"></script>
   <script defer src="editor.js"></script>
 </head>
 <body>
@@ -27,7 +29,7 @@
       </div>
       <div class="actions">
         <button id="reset" class="button subtle" type="button"><span data-icon="reset"></span>恢复默认</button>
-        <button id="open-export" class="button primary" type="button"><span data-icon="code"></span>导出 Java</button>
+        <button id="open-export" class="button primary" type="button"><span data-icon="code"></span>导出 Forge 工程</button>
       </div>
     </section>
     <section class="workspace" aria-label="天空编辑工作区">
@@ -85,25 +87,25 @@
   </main>
   <dialog id="export" aria-labelledby="export-title">
     <div class="dialog-head">
-      <div><h2 id="export-title">导出 Forge 天空代码</h2><p>生成可注册的客户端渲染类，适用于 Minecraft 1.20.1。</p></div>
+      <div><h2 id="export-title">导出 Forge 工程</h2><p>ZIP 包含独立的效果类、着色器和示例维度。</p></div>
       <button id="close-export" class="icon-button" type="button" title="关闭" aria-label="关闭"><span data-icon="close"></span></button>
     </div>
     <div class="dialog-body">
       <form class="export-fields" id="export-fields" autocomplete="off">
         <label>Java 包名<input id="package-name" spellcheck="false" required></label>
-        <label>Java 类名<input id="class-name" spellcheck="false" required></label>
+        <label>场景类名<input id="class-name" spellcheck="false" required></label>
         <label>Mod ID<input id="mod-id" spellcheck="false" required></label>
         <label>效果路径<input id="effects-path" spellcheck="false" required></label>
       </form>
       <p id="export-error" class="export-error" role="status" hidden></p>
-      <div class="code-header"><span id="java-name"></span><button class="button subtle" type="button" id="copy-markdown">复制 Markdown 代码块</button></div>
-      <pre id="java-preview" tabindex="0" aria-label="生成的 Java 代码"><code id="java-code"></code></pre>
-      <div class="binding"><p>将这一行合并到目标维度类型的 JSON 中，并把 Java 类放到对应的包目录。</p><code id="effects-json"></code></div>
+      <div class="code-header"><select id="project-files" aria-label="选择要预览的工程文件"></select><button class="button subtle" type="button" id="copy-markdown">复制 Markdown 代码块</button></div>
+      <pre id="file-preview" tabindex="0" aria-label="工程文件内容"><code id="file-content"></code></pre>
+      <div class="binding"><p>接入已有维度时，将此项写入目标维度类型的 JSON。</p><code id="effects-json"></code></div>
     </div>
     <div class="dialog-footer">
       <span id="export-status" role="status"></span>
-      <button class="button subtle" type="button" id="save-java"><span data-icon="download"></span>下载 .java</button>
-      <button class="button primary" type="button" id="copy-java"><span data-icon="copy"></span>复制 Java</button>
+      <button class="button subtle" type="button" id="copy-file"><span data-icon="copy"></span>复制文件内容</button>
+      <button class="button primary" type="button" id="save-project"><span data-icon="download"></span>下载工程 ZIP</button>
     </div>
   </dialog>
 </body>

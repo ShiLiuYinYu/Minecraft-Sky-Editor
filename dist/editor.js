@@ -650,8 +650,18 @@
     modId: $("#mod-id"), effectsPath: $("#effects-path")
   };
   const status = $("#export-status");
-  const exportActions = [$("#copy-java"), $("#copy-markdown"), $("#save-java")];
-  let java = "";
+  const filePicker = $("#project-files");
+  const preview = $("#file-preview");
+  const saveProject = $("#save-project");
+  const exportActions = [filePicker, $("#copy-file"), $("#copy-markdown"), saveProject];
+  let project = null;
+
+  function previewFile() {
+    $("#file-content").textContent = project?.files[filePicker.value] ?? "";
+    preview.scrollTop = 0;
+    preview.scrollLeft = 0;
+    status.textContent = "";
+  }
 
   function updateExport() {
     const config = Object.fromEntries(Object.entries(fields).map(([key, input]) => [key, input.value.trim()]));
@@ -666,12 +676,18 @@
     error.hidden = !messages.length;
     error.textContent = messages.join(" ");
     exportActions.forEach(button => { button.disabled = Boolean(messages.length); });
-    java = messages.length ? "" : SkyExport.generate(settings, config);
-    $("#java-code").textContent = java;
-    $("#java-name").textContent = java ? config.className + ".java" : "Java";
-    $("#effects-json").textContent = java ? '"effects": "' + config.modId + ":" + config.effectsPath + '"' : "";
-    status.textContent = "";
-    if (java) {
+    project = messages.length ? null : SkyExport.generate(settings, config);
+    const previous = filePicker.value;
+    const paths = Object.keys(project?.files ?? {});
+    filePicker.replaceChildren(...paths.map(path => {
+      const label = path.startsWith("src/main/java/") ? path.split("/").at(-1)
+        : path.replace(/^src\/main\/resources\//, "");
+      return new Option(label, path);
+    }));
+    if (paths.includes(previous)) filePicker.value = previous;
+    previewFile();
+    $("#effects-json").textContent = project ? '"effects": "' + project.effectsId + '"' : "";
+    if (project) {
       exportIdentity = config;
       persist();
     }
@@ -681,9 +697,9 @@
     input.addEventListener("input", updateExport);
   });
   $("#export-fields").addEventListener("submit", event => event.preventDefault());
+  filePicker.addEventListener("change", previewFile);
   $("#open-export").addEventListener("click", () => {
     updateExport();
-    $("#java-preview").scrollTop = 0;
     dialog.showModal();
   });
   $("#close-export").addEventListener("click", () => dialog.close());
@@ -709,16 +725,21 @@
     }
     status.textContent = "已复制到剪贴板";
   }
-  $("#copy-java").addEventListener("click", () => copy(java));
+  $("#copy-file").addEventListener("click", () => copy(project.files[filePicker.value]));
   $("#copy-markdown").addEventListener("click", () => {
-    const fence = String.fromCharCode(96).repeat(3);
-    void copy(fence + "java\r\n" + java + fence + "\r\n");
+    const path = filePicker.value;
+    const source = project.files[path];
+    const longestFence = Math.max(2, ...Array.from(source.matchAll(/`+/g), match => match[0].length));
+    const fence = "`".repeat(longestFence + 1);
+    const suffix = path.split(".").at(-1);
+    const language = { mcmeta: "json", gradle: "groovy", vsh: "glsl", fsh: "glsl", md: "markdown" }[suffix] ?? suffix;
+    void copy(fence + language + "\n" + source + fence + "\n");
   });
-  $("#save-java").addEventListener("click", () => {
-    const url = URL.createObjectURL(new Blob([java], { type: "text/x-java;charset=utf-8" }));
+  saveProject.addEventListener("click", () => {
+    const url = URL.createObjectURL(SkyZip.create(project.projectName, project.files));
     const link = element("a");
     link.href = url;
-    link.download = exportIdentity.className + ".java";
+    link.download = project.projectName + ".zip";
     dialog.append(link);
     link.click();
     link.remove();

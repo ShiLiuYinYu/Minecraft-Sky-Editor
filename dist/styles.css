@@ -146,7 +146,7 @@ dialog::backdrop { background: #050809c7; }
 .export-fields input[aria-invalid="true"] { border-color: #dc998b; }
 .export-error { margin: 0 0 10px; color: #ffb4a2; font-size: 14px; }
 .code-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 1px solid #333e3d; border-bottom: 0; border-radius: 7px 7px 0 0; padding: 5px 8px; background: #22292a; }
-.code-header span { font: 13px var(--code); overflow-wrap: anywhere; }
+.code-header select { min-width: 0; flex: 1; color: #e7f1ed; background: #15191a; border: 1px solid #3a4343; border-radius: 5px; padding: 5px 8px; font: 13px var(--code); }
 .code-header .button { min-height: 30px; font-size: 12px; }
 pre { margin: 0; border: 1px solid #333e3d; border-radius: 0 0 7px 7px; padding: 12px; overflow: auto; background: #101516; height: min(34vh, 290px); font: 13px/1.55 var(--code); color: #c9e6da; tab-size: 4; }
 .binding { margin-top: 10px; }
