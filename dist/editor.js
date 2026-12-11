@@ -10,6 +10,14 @@
     cube: '<path d="m12 2 9 5v10l-9 5-9-5V7l9-5ZM3 7l9 5 9-5m-9 5v10"/>',
     camera: '<rect x="3" y="6" width="12" height="12" rx="2"/><path d="m15 10 6-3v10l-6-3"/>',
     bounds: '<path d="M8 3H3v5m13-5h5v5m0 8v5h-5m-8 0H3v-5"/>',
+    select: '<path d="m5 3 13 9-6 1-3 6L5 3Z"/>',
+    move: '<path d="M12 3v18M3 12h18M9 6l3-3 3 3m-6 12 3 3 3-3M6 9l-3 3 3 3m12-6 3 3-3 3"/>',
+    rotate: '<path d="M19 8A8 8 0 1 0 20 15M19 3v5h-5"/>',
+    scale: '<path d="M20 10V4h-6m6 0-8 8"/><rect x="4" y="11" width="9" height="9" rx="1"/>',
+    grip: '<path d="M9 6h.01m0 6h.01m0 6h.01M15 6h.01m0 6h.01m0 6h.01" stroke-width="3"/>',
+    layout: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 4v16m8-16v16m-8-8h8"/>',
+    folder: '<path d="M3 17V7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
+    chevron: '<path d="m9 5 7 7-7 7"/>',
     terrain: '<path d="m2 18 6-9 4 6 3-4 7 7H2Z"/><path d="M17 6h.01"/>',
     pause: '<path d="M9 5v14M15 5v14"/>',
     play: '<path d="m8 5 11 7-11 7V5Z"/>',
@@ -29,20 +37,27 @@
   }
   document.querySelectorAll("[data-icon]").forEach(element => updateIcon(element, element.dataset.icon));
 
-  const storageKey = "minecraft-sky-workshop/v1";
+  const storageKey = "minecraft-sky-workshop/v2";
   const storageStatus = $("footer > span:first-child");
-  let stored;
-  try {
-    stored = JSON.parse(localStorage.getItem(storageKey));
-  } catch {
-    stored = null;
+  function readStorage(key) {
+    try {
+      return JSON.parse(localStorage.getItem(key));
+    } catch {
+      return null;
+    }
   }
-  let settings = SkyScene.normalize(stored?.settings);
+  const stored = readStorage(storageKey) ?? readStorage("minecraft-sky-workshop/v1");
+  const scene = SkySceneDocument.restore(stored?.scene, stored?.settings);
+  const objects = [...SkySceneDocument.objects(scene.root)];
+  const layerObjects = new Map(objects.map(node => [node.type, node]));
+  const cameraObject = layerObjects.get("camera");
+  let settings = SkySceneDocument.renderSettings(objects);
+  let workspaceLayout = stored?.layout;
   let exportIdentity = Object.fromEntries(Object.entries(SkyExport.identity).map(([key, initial]) =>
     [key, typeof stored?.identity?.[key] === "string" ? stored.identity[key] : initial]));
   function persist() {
     try {
-      localStorage.setItem(storageKey, JSON.stringify({ settings, identity: exportIdentity }));
+      localStorage.setItem(storageKey, JSON.stringify({ scene, layout: workspaceLayout, identity: exportIdentity }));
     } catch {
       storageStatus.textContent = "浏览器无法保存本次设置";
     }
@@ -97,34 +112,43 @@
     swatch.style.backgroundImage = SkyScene.gradientCss(preset.gradient);
     button.append(swatch, element("span", "", name));
     button.addEventListener("click", () => {
-      setSettings(preset);
-      selectTab("aurora", false);
-      playerView = { ...playerHome, yaw: wrapYaw(preset.azimuth) };
-      updateCameraReadout();
+      setPreset(preset);
+      setPlayerView({ ...playerHome, yaw: preset.azimuth });
     });
     $("#presets").append(button);
     return button;
   });
   const presetSignatures = SkyScene.presets.map(({ settings: preset }) => JSON.stringify(SkyScene.normalize(preset)));
   function markPresets() {
-    const signature = JSON.stringify(settings);
+    const signature = JSON.stringify(SkyScene.normalize(settings));
     presetButtons.forEach((button, index) => button.setAttribute("aria-pressed", signature === presetSignatures[index]));
   }
 
   const panel = $("#settings-content");
-  const tabs = [...document.querySelectorAll("[data-tab]")];
-  let activeTab = "aurora";
+  const sliderUpdates = new Map();
+  let selectedObject = null;
 
-  function setSettings(newSettings) {
-    settings = SkyScene.normalize(newSettings);
+  function updateSettings() {
+    settings = SkySceneDocument.renderSettings(objects);
     persist();
     markPresets();
-    updateGuideLabel();
+    refreshSliders();
     redraw = true;
   }
 
+  function setPreset(preset) {
+    const normalized = SkyScene.normalize(preset);
+    for (const node of objects) {
+      if (node !== cameraObject) node.properties = SkySceneDocument.propertiesFor(node.type, normalized);
+    }
+    updateSettings();
+    drawControls();
+  }
+
   function change(key, value) {
-    setSettings({ ...settings, [key]: value });
+    const normalized = SkyScene.normalize({ ...selectedObject.properties, [key]: value });
+    selectedObject.properties = SkySceneDocument.propertiesFor(selectedObject.type, normalized);
+    updateSettings();
   }
 
   function colorControl(label, value, update, showLabel = true) {
@@ -148,35 +172,40 @@
     return wrapper;
   }
 
-  function slider([key, label, format = String]) {
+  function slider([key, label, format = String], ranges = SkyScene.ranges, read = key => selectedObject.properties[key], write = change) {
     const wrapper = element("label", "slider");
     const input = element("input");
     const output = element("output");
-    const [min, max, step] = SkyScene.ranges[key];
+    const [min, max, step] = ranges[key];
     input.type = "range";
     input.setAttribute("aria-label", label);
     input.min = min;
     input.max = max;
     input.step = step;
-    input.value = settings[key];
     output.setAttribute("aria-hidden", "true");
     function showValue() {
-      const value = settings[key];
+      const value = read(key);
       const text = format(value);
+      input.value = value;
       output.value = text;
       input.setAttribute("aria-valuetext", text);
       input.style.setProperty("--fill", ((value - min) / (max - min) * 100) + "%");
     }
+    sliderUpdates.set(key, showValue);
     showValue();
     input.addEventListener("input", () => {
-      change(key, Number(input.value));
-      showValue();
+      write(key, Number(input.value));
     });
     wrapper.append(element("span", "", label), output, input);
     return wrapper;
   }
 
-  function gradientEditor() {
+  function refreshSliders() {
+    sliderUpdates.forEach(update => update());
+    sceneTools.refreshHandles();
+  }
+
+  function gradientEditor(node) {
     const editor = element("section", "gradient-editor");
     const header = element("div", "gradient-header");
     const add = element("button", "button subtle gradient-add", "＋ 色标");
@@ -189,21 +218,21 @@
     editor.append(header, bar, list);
 
     function updateStop(index, edits) {
-      change("gradient", settings.gradient.map((entry, i) => i === index ? { ...entry, ...edits } : entry));
-      bar.style.backgroundImage = SkyScene.gradientCss(settings.gradient);
+      change("gradient", node.properties.gradient.map((entry, i) => i === index ? { ...entry, ...edits } : entry));
+      bar.style.backgroundImage = SkyScene.gradientCss(node.properties.gradient);
     }
 
     function drawStops() {
-      bar.style.backgroundImage = SkyScene.gradientCss(settings.gradient);
-      add.disabled = settings.gradient.length >= SkyScene.maxStops;
+      bar.style.backgroundImage = SkyScene.gradientCss(node.properties.gradient);
+      add.disabled = node.properties.gradient.length >= SkyScene.maxStops;
       const positions = [];
       function updateLimits() {
         positions.forEach(({ input, index }) => {
-          input.min = settings.gradient[index - 1].at + 1;
-          input.max = settings.gradient[index + 1].at - 1;
+          input.min = node.properties.gradient[index - 1].at + 1;
+          input.max = node.properties.gradient[index + 1].at - 1;
         });
       }
-      list.replaceChildren(...settings.gradient.map(({ at, color }, index, stops) => {
+      list.replaceChildren(...node.properties.gradient.map(({ at, color }, index, stops) => {
         const row = element("div", "gradient-row");
         const endpoint = index === 0 || index === stops.length - 1;
         const label = index === 0 ? "下缘颜色" : endpoint ? "上缘颜色" : "色标 " + (index + 1) + " 颜色";
@@ -227,7 +256,7 @@
           }
         });
         input.addEventListener("change", () => {
-          const value = Number.isFinite(input.valueAsNumber) ? input.valueAsNumber : settings.gradient[index].at;
+          const value = Number.isFinite(input.valueAsNumber) ? input.valueAsNumber : node.properties.gradient[index].at;
           const height = SkyScene.clamp(Math.round(value), Number(input.min), Number(input.max));
           updateStop(index, { at: height });
           input.value = height;
@@ -238,7 +267,7 @@
         remove.title = "移除色标";
         remove.setAttribute("aria-label", "移除色标 " + (index + 1));
         remove.addEventListener("click", () => {
-          change("gradient", settings.gradient.filter((_, i) => i !== index));
+          change("gradient", node.properties.gradient.filter((_, i) => i !== index));
           drawStops();
           add.focus();
         });
@@ -250,7 +279,7 @@
     }
 
     add.addEventListener("click", () => {
-      const stops = settings.gradient;
+      const stops = node.properties.gradient;
       let start = 0;
       let widest = 0;
       for (let i = 1; i < stops.length; i++) {
@@ -265,7 +294,7 @@
         .map(channel => Math.round(channel * 255).toString(16).padStart(2, "0")).join("");
       change("gradient", [...stops, { at, color }]);
       drawStops();
-      const index = settings.gradient.findIndex(entry => entry.at === at);
+      const index = node.properties.gradient.findIndex(entry => entry.at === at);
       list.children[index].querySelector('input[type="number"]').focus();
     });
     drawStops();
@@ -273,40 +302,57 @@
   }
 
   function drawControls() {
-    const group = groups[activeTab];
+    sliderUpdates.clear();
+    if (!selectedObject) {
+      panel.replaceChildren(element("p", "inspector-empty", "在场景或层级中选择对象"));
+      return;
+    }
+    const node = selectedObject;
+    const type = node.type;
+    if (type === "camera") {
+      const title = element("div", "group-title");
+      title.append(element("h3", "", node.name));
+      const controls = element("div", "controls");
+      const fields = [["yaw", "朝向", degrees], ["pitch", "俯仰", degrees], ["fov", "视野", degrees]];
+      controls.append(...fields.map(field => slider(field, playerRanges, readPlayerField,
+        (key, value) => setPlayerView({ ...playerView, [key]: value }))));
+      panel.replaceChildren(title, controls);
+      return;
+    }
+    const group = groups[type];
     const title = element("div", "group-title");
-    title.append(element("h3", "", group.title));
+    title.append(element("h3", "", node.name));
     if (group.enable) {
       const toggle = element("button", "switch");
       toggle.type = "button";
       toggle.setAttribute("role", "switch");
       toggle.setAttribute("aria-label", "启用" + group.title);
-      toggle.setAttribute("aria-checked", settings[group.enable]);
+      toggle.setAttribute("aria-checked", node.properties[group.enable]);
       toggle.addEventListener("click", () => {
-        change(group.enable, !settings[group.enable]);
-        toggle.setAttribute("aria-checked", settings[group.enable]);
+        change(group.enable, !node.properties[group.enable]);
+        toggle.setAttribute("aria-checked", node.properties[group.enable]);
       });
       title.append(toggle);
     }
 
     const controls = element("div", "controls");
-    if (activeTab === "aurora") {
-      controls.append(gradientEditor());
+    if (type === "aurora") {
+      controls.append(gradientEditor(node));
       for (const section of group.sections) {
         const details = element("details", "control-section");
         const fields = element("div", "controls section-fields");
         details.open = section.open;
-        fields.append(...section.sliders.map(slider));
+        fields.append(...section.sliders.map(field => slider(field)));
         details.append(element("summary", "", section.title), fields);
         controls.append(details);
       }
     } else {
       const colors = element("div", "colors");
-      colors.append(...group.colors.map(([key, label]) => colorControl(label, settings[key], value => change(key, value))));
-      controls.append(colors, ...group.sliders.map(slider));
+      colors.append(...group.colors.map(([key, label]) => colorControl(label, node.properties[key], value => change(key, value))));
+      controls.append(colors, ...group.sliders.map(field => slider(field)));
     }
 
-    if (activeTab === "stars") {
+    if (type === "stars") {
       const wrapper = element("label", "number-field");
       const input = element("input");
       const [min, max, step] = SkyScene.ranges.seed;
@@ -314,11 +360,11 @@
       input.min = min;
       input.max = max;
       input.step = step;
-      input.value = settings.seed;
+      input.value = node.properties.seed;
       input.addEventListener("input", () => {
         if (Number.isFinite(input.valueAsNumber)) change("seed", input.valueAsNumber);
       });
-      input.addEventListener("change", () => { input.value = settings.seed; });
+      input.addEventListener("change", () => { input.value = node.properties.seed; });
       wrapper.append("星图种子", input);
       controls.append(wrapper);
     }
@@ -326,138 +372,201 @@
     panel.replaceChildren(title, controls);
   }
 
-  function selectTab(name, focus) {
-    activeTab = name;
-    updateGuideLabel();
-    redraw = true;
-    for (const tab of tabs) {
-      const selected = tab.dataset.tab === name;
-      tab.setAttribute("aria-selected", selected);
-      tab.tabIndex = selected ? 0 : -1;
-      if (selected) {
-        panel.setAttribute("aria-labelledby", tab.id);
-        if (focus) tab.focus();
-      }
+  function selectSceneObject(node) {
+    if (node === selectedObject) return;
+    selectedObject = node;
+    for (const [id, item] of treeItems) {
+      if (item.hasAttribute("aria-selected")) item.setAttribute("aria-selected", id === node?.id);
     }
+    if (node) {
+      const item = treeItems.get(node.id);
+      let parent = item.parentElement.closest("[role=treeitem]");
+      while (parent) {
+        parent.setAttribute("aria-expanded", "true");
+        parent = parent.parentElement.closest("[role=treeitem]");
+      }
+      focusTreeItem(item, false);
+    }
+    sceneTools.select(node);
     drawControls();
   }
 
-  tabs.forEach((tab, index) => {
-    tab.addEventListener("click", () => selectTab(tab.dataset.tab, false));
-    tab.addEventListener("keydown", event => {
-      const keys = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: tabs.length - 1 };
-      if (!Object.hasOwn(keys, event.key)) return;
-      event.preventDefault();
-      selectTab(tabs[(keys[event.key] + tabs.length) % tabs.length].dataset.tab, true);
+  const treeItems = new Map();
+  let focusedTreeItem;
+
+  function focusTreeItem(item, moveFocus = true) {
+    if (focusedTreeItem) focusedTreeItem.tabIndex = -1;
+    focusedTreeItem = item;
+    focusedTreeItem.tabIndex = 0;
+    if (moveFocus) focusedTreeItem.focus();
+  }
+
+  function treeItem(node) {
+    const item = element("div", "tree-node");
+    const row = element("div", "tree-row");
+    const icon = element("span");
+    const branching = node.type === "group";
+    const arrow = element("span", branching ? "tree-arrow" : "tree-indent");
+    const iconName = branching ? node.id === scene.root.id ? "cube" : "folder" : node.type;
+    icon.dataset.icon = iconName;
+    updateIcon(icon, iconName);
+    item.tabIndex = -1;
+    item.dataset.nodeId = node.id;
+    item.setAttribute("role", "treeitem");
+    item.setAttribute("aria-label", node.name);
+    item.append(row);
+    row.append(arrow, icon, element("span", "", node.name));
+    treeItems.set(node.id, item);
+    if (branching) {
+      const children = element("div", "tree-children");
+      children.setAttribute("role", "group");
+      children.append(...node.children.map(treeItem));
+      item.append(children);
+      item.setAttribute("aria-expanded", "true");
+      updateIcon(arrow, "chevron");
+    } else {
+      item.setAttribute("aria-selected", "false");
+    }
+
+    function activate() {
+      if (branching) item.setAttribute("aria-expanded", item.getAttribute("aria-expanded") !== "true");
+      else selectSceneObject(node);
+    }
+
+    row.addEventListener("click", () => {
+      focusTreeItem(item);
+      activate();
     });
-  });
+    item.addEventListener("keydown", event => {
+      if (event.target !== item) return;
+      const expanded = item.getAttribute("aria-expanded");
+      const visible = [...treeItems.values()].filter(row => !row.parentElement.closest('[aria-expanded="false"]'));
+      const index = visible.indexOf(item);
+      let target;
+      switch (event.key) {
+        case "Enter":
+        case " ":
+          activate();
+          break;
+        case "ArrowDown": target = visible[index + 1]; break;
+        case "ArrowUp": target = visible[index - 1]; break;
+        case "Home": target = visible[0]; break;
+        case "End": target = visible.at(-1); break;
+        case "ArrowRight":
+          if (expanded === "false") item.setAttribute("aria-expanded", "true");
+          else if (expanded === "true") target = item.querySelector("[role=treeitem]");
+          break;
+        case "ArrowLeft":
+          if (expanded === "true") item.setAttribute("aria-expanded", "false");
+          else target = item.parentElement.closest("[role=treeitem]");
+          break;
+        default: return;
+      }
+      event.preventDefault();
+      if (target) focusTreeItem(target);
+    });
+    return item;
+  }
 
   const viewport = $("#viewport");
   const canvas = $("#sky");
-  const modeButtons = [...document.querySelectorAll("[data-view]")];
-  const headingReadout = $("#heading");
-  const fovReadout = $("#fov");
-  const positionReadout = $("#camera-position");
-  const marker = $("#player-marker");
-  const guideLabel = $("#guide-label");
-  const guideLabels = { aurora: "极光范围", stars: "星空下缘", sky: "天空罩范围" };
-  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-  const playerHome = { yaw: 0, pitch: 17, fov: 52 };
+  const playerCanvas = $("#player-sky");
+  const rotationCenter = $("#rotation-center");
+  const axisView = $("#axis-view");
+  const axisViews = {
+    "+x": { yaw: 270, pitch: 0 }, "-x": { yaw: 90, pitch: 0 },
+    "+y": { yaw: 0, pitch: -90 }, "-y": { yaw: 0, pitch: 90 },
+    "+z": { yaw: 0, pitch: 0 }, "-z": { yaw: 180, pitch: 0 }
+  };
+  const playerHome = SkySceneDocument.cameraDefaults;
+  const playerRanges = SkySceneDocument.cameraRanges;
   const wrapYaw = yaw => ((yaw % 360) + 360) % 360;
-  let playerView = { ...playerHome, yaw: wrapYaw(settings.azimuth) };
+  let playerView = cameraObject.properties;
   let sceneView = framedScene({ yaw: wrapYaw(settings.azimuth + 26), pitch: -22, fov: 48 });
-  let mode = "scene";
   let showTerrain = true;
   let showSkybox = true;
   let showBounds = true;
-  let paused = reducedMotion.matches;
+  let paused = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   let redraw = true;
   let seconds = 0;
   let previousFrame;
-  let render;
-  let frameId;
+  const renderers = new Map();
   const movementKeys = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE"]);
   const pressedKeys = new Set();
   let fastMove = false;
+  const sceneTools = SkySceneTools.create({
+    viewport, canvas, onSelect: type => selectSceneObject(layerObjects.get(type) ?? null),
+    ranges: { ...SkyScene.ranges, ...playerRanges },
+    read: key => selectedObject?.type === "camera" ? readPlayerField(key) : selectedObject?.properties[key],
+    write(key, value) {
+      if (selectedObject?.type === "camera") {
+        setPlayerView({ ...playerView, [key]: value });
+      } else if (selectedObject) {
+        const [min, max] = SkyScene.ranges[key];
+        if (key === "azimuth" && (value < min || value > max)) value = wrapYaw(value - min) + min;
+        value = Number(SkyScene.clamp(value, min, max).toFixed(2));
+        if (value !== selectedObject.properties[key]) change(key, value);
+      }
+    },
+    redraw: () => { redraw = true; }
+  });
 
   function framedScene(view) {
     const aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);
-    const corner = Math.atan(Math.tan(view.fov * Math.PI / 360) * SkyScene.clamp(aspect, 0.25, 1) * 0.83);
-    const distance = SkyScene.radius / Math.sin(corner);
-    return { ...view, position: SkyScene.cameraAxes(view).forward.map(axis => -axis * distance) };
+    return SkyScene.frameSceneView(view, aspect);
   }
 
-  function activeView() {
-    return mode === "scene" ? sceneView : playerView;
-  }
-
-  function updateCameraReadout() {
-    const view = activeView();
+  function updateCameraReadouts() {
     const directions = ["北", "东北", "东", "东南", "南", "西南", "西", "西北"];
-    const heading = Math.round(view.yaw) % 360;
-    headingReadout.textContent = directions[Math.round(heading / 45) % 8] + " · " + String(heading).padStart(3, "0") + "°";
-    fovReadout.textContent = "FOV " + Math.round(view.fov) + "°";
-    if (mode === "scene") {
-      positionReadout.textContent = view.position.map((value, i) => "XYZ"[i] + " " + Math.round(value)).join("   ");
+    function show(view, prefix) {
+      const heading = Math.round(view.yaw) % 360;
+      const direction = directions[Math.round(heading / 45) % 8] + " · " + String(heading).padStart(3, "0") + "°";
+      $("#" + prefix + "heading").textContent = view.pitch === -90 ? "正俯视" : view.pitch === 90 ? "正仰视" : direction;
+      $("#" + prefix + "fov").textContent = "FOV " + Math.round(view.fov) + "°";
     }
+    show(sceneView, "");
+    show(playerView, "player-");
+    $("#camera-position").textContent = sceneView.position.map((value, i) => "XYZ"[i] + " " + Math.round(value)).join("   ");
     redraw = true;
   }
 
-  function setView(changes) {
-    const view = { ...activeView(), ...changes };
+  function setSceneView(changes, axis = "") {
+    const view = { ...sceneView, ...changes };
     view.yaw = wrapYaw(view.yaw);
-    view.pitch = SkyScene.clamp(view.pitch, -89, 89);
+    view.pitch = SkyScene.clamp(view.pitch, -90, 90);
     view.fov = SkyScene.clamp(view.fov, 24, 95);
-    if (mode === "scene") sceneView = view;
-    else playerView = view;
-    updateCameraReadout();
+    sceneView = view;
+    if (axisView.value !== axis) axisView.value = axis;
+    updateCameraReadouts();
   }
 
-  function resetView() {
-    if (mode === "scene") setView(framedScene({ yaw: wrapYaw(settings.azimuth + 26), pitch: -22, fov: 48 }));
-    else setView({ ...playerHome, yaw: settings.azimuth });
+  function readPlayerField(key) {
+    const [min, max, step] = playerRanges[key];
+    return SkyScene.clamp(Math.round(playerView[key] / step) * step, min, max);
   }
 
-  function setMode(next) {
-    mode = next;
-    pressedKeys.clear();
-    fastMove = false;
-    const scene = mode === "scene";
-    modeButtons.forEach(button => button.setAttribute("aria-pressed", button.dataset.view === mode));
-    $("#scene-options").hidden = !scene;
-    $("#terrain").hidden = scene;
-    positionReadout.hidden = !scene;
-    marker.hidden = true;
-    $("#preview-help").textContent = scene
-      ? "拖动转向 · 中键平移 · WASD / QE 移动 · 滚轮推进 · F 聚焦"
-      : "拖动或方向键转向 · 滚轮缩放 · Home 重置朝向";
-    updateGuideLabel();
-    updateCameraReadout();
+  function setPlayerView(view) {
+    playerView = SkySceneDocument.normalizeCamera(view);
+    cameraObject.properties = playerView;
+    persist();
+    refreshSliders();
+    updateCameraReadouts();
+  }
+
+  function resetSceneView() {
+    setSceneView(framedScene({ yaw: wrapYaw(settings.azimuth + 26), pitch: -22, fov: 48 }));
+  }
+
+  function resetPlayerView() {
+    setPlayerView({ ...playerHome, yaw: settings.azimuth });
   }
 
   function translateScene(x, y, z, distance, upAxis = [0, 1, 0]) {
     const { right, forward } = SkyScene.cameraAxes(sceneView);
-    setView({ position: sceneView.position.map((coordinate, i) =>
+    setSceneView({ position: sceneView.position.map((coordinate, i) =>
       SkyScene.clamp(coordinate + (x * right[i] + y * upAxis[i] + z * forward[i]) * distance, -1200, 1200)) });
   }
 
-  function updatePlayerMarker(point) {
-    marker.hidden = !point || point.x < 0.05 || point.x > 0.95 || point.y < 0.08 || point.y > 0.95;
-    if (marker.hidden) return;
-    marker.style.left = point.x * 100 + "%";
-    marker.style.top = point.y * 100 + "%";
-  }
-
-  function updateGuideLabel() {
-    const guides = {
-      aurora: settings.aurora && settings.opacity > 0,
-      stars: settings.stars && settings.count > 0 && settings.brightness > 0,
-      sky: true
-    };
-    guideLabel.hidden = !showBounds || !guides[activeTab];
-    guideLabel.dataset.layer = activeTab;
-    guideLabel.textContent = guideLabels[activeTab];
-  }
   function showPauseState() {
     const button = $("#pause");
     button.setAttribute("aria-pressed", paused);
@@ -467,9 +576,10 @@
     $("#live").classList.toggle("paused", paused);
     $("#live").lastChild.textContent = paused ? "已暂停" : "实时";
   }
+
   function animate(now) {
     const elapsed = previousFrame === undefined ? 0 : Math.min((now - previousFrame) / 1000, 0.05);
-    if (mode === "scene" && pressedKeys.size && elapsed) {
+    if (pressedKeys.size && elapsed) {
       const movement = (positive, negative) => Number(pressedKeys.has(positive)) - Number(pressedKeys.has(negative));
       const x = movement("KeyD", "KeyA");
       const y = movement("KeyE", "KeyQ");
@@ -485,104 +595,157 @@
     }
     previousFrame = now;
     if (redraw) {
-      const point = render(settings, activeView(), seconds, { playerView, showTerrain, showSkybox, showBounds, layer: activeTab });
-      updatePlayerMarker(point);
+      const options = {
+        playerView, showTerrain, showSkybox, showBounds, layer: selectedObject?.type,
+        playerAspect: Math.max(1, playerCanvas.clientWidth) / Math.max(1, playerCanvas.clientHeight)
+      };
+      const frame = renderers.get(canvas)?.(settings, sceneView, seconds, options);
+      renderers.get(playerCanvas)?.(settings, playerView, seconds, options);
+      sceneTools.layout(frame);
       redraw = false;
     }
-    frameId = requestAnimationFrame(animate);
-  }
-  function startRenderer() {
-    try {
-      render = SkyScene.createRenderer(canvas);
-      $("#render-error").hidden = true;
-      redraw = true;
-      frameId = requestAnimationFrame(animate);
-    } catch {
-      $("#render-error").textContent = "当前浏览器无法启用 WebGL 2 预览。仍可调整参数并导出 Java。";
-      $("#render-error").hidden = false;
-    }
+    requestAnimationFrame(animate);
   }
 
-  new ResizeObserver(() => { redraw = true; }).observe(canvas);
-  canvas.addEventListener("webglcontextlost", event => {
-    event.preventDefault();
-    cancelAnimationFrame(frameId);
-    $("#render-error").textContent = "预览暂时中断，正在等待浏览器恢复。";
-    $("#render-error").hidden = false;
-  });
-  canvas.addEventListener("webglcontextrestored", startRenderer);
+  const resizeObserver = new ResizeObserver(() => { redraw = true; });
+  function attachRenderer(target) {
+    const error = target.parentElement.querySelector(".render-error");
+    function start() {
+      try {
+        renderers.set(target, SkyScene.createRenderer(target));
+        error.hidden = true;
+        redraw = true;
+      } catch {
+        error.textContent = "当前浏览器无法启用 WebGL 2 预览。仍可在层级中选择对象并编辑。";
+        error.hidden = false;
+      }
+    }
+    resizeObserver.observe(target);
+    target.addEventListener("webglcontextlost", event => {
+      event.preventDefault();
+      renderers.delete(target);
+      if (target === canvas) sceneTools.layout(null);
+      error.textContent = "预览暂时中断，正在等待浏览器恢复。";
+      error.hidden = false;
+    });
+    target.addEventListener("webglcontextrestored", start);
+    start();
+  }
 
-  let drag;
-  canvas.addEventListener("pointerdown", event => {
-    if (!event.isPrimary || (event.button !== 0 && (mode !== "scene" || ![1, 2].includes(event.button)))) return;
-    event.preventDefault();
-    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, pan: event.button === 1 };
-    canvas.setPointerCapture(event.pointerId);
-    canvas.focus({ preventScroll: true });
-  });
-  canvas.addEventListener("pointermove", event => {
-    if (drag?.id !== event.pointerId) return;
-    const view = activeView();
-    const dx = event.clientX - drag.x;
-    const dy = event.clientY - drag.y;
-    const height = Math.max(1, canvas.clientHeight);
-    if (mode === "scene" && (drag.pan || event.shiftKey)) {
-      const { up } = SkyScene.cameraAxes(sceneView);
-      const distance = Math.max(18, Math.hypot(...sceneView.position));
-      const scale = 2 * distance * Math.tan(sceneView.fov * Math.PI / 360) / height;
-      translateScene(-dx, dy, 0, scale, up);
-    } else {
-      const sensitivity = view.fov / height;
-      setView({ yaw: view.yaw - dx * sensitivity, pitch: view.pitch + dy * sensitivity });
+  function bindViewport(target, editing) {
+    const readView = () => editing ? sceneView : playerView;
+    const setView = editing ? setSceneView : changes => setPlayerView({ ...playerView, ...changes });
+    function rotateView(yawDelta, pitchDelta) {
+      const view = readView();
+      const changes = editing && rotationCenter.value === "player"
+        ? SkyScene.orbitAroundPlayer(view, yawDelta, pitchDelta)
+        : { yaw: view.yaw + yawDelta, pitch: view.pitch + pitchDelta };
+      setView(changes);
     }
-    drag.x = event.clientX;
-    drag.y = event.clientY;
-  });
-  canvas.addEventListener("lostpointercapture", () => { drag = null; });
-  canvas.addEventListener("contextmenu", event => { if (mode === "scene") event.preventDefault(); });
-  canvas.addEventListener("wheel", event => {
-    event.preventDefault();
-    if (mode === "scene") {
-      const delta = event.deltaY * (event.deltaMode === 0 ? 1 : event.deltaMode === 1 ? 16 : canvas.clientHeight);
-      const scale = SkyScene.clamp(Math.hypot(...sceneView.position) * 0.0008, 0.025, 0.55);
-      translateScene(0, 0, 1, -SkyScene.clamp(delta, -160, 160) * scale);
-    } else {
-      setView({ fov: playerView.fov + Math.sign(event.deltaY) * 3.5 });
-    }
-  }, { passive: false });
-  canvas.addEventListener("keydown", event => {
-    if (event.altKey || event.ctrlKey || event.metaKey) return;
-    if (event.key === "Home" || (mode === "scene" && event.code === "KeyF")) {
+    let drag;
+    target.addEventListener("pointerdown", event => {
+      if (!event.isPrimary || (event.button !== 0 && (!editing || ![1, 2].includes(event.button)))) return;
       event.preventDefault();
-      if (event.key === "Home") resetView();
-      else setView(framedScene(sceneView));
-      return;
-    }
-    fastMove = event.shiftKey;
-    if (mode === "scene" && movementKeys.has(event.code)) {
+      drag = {
+        id: event.pointerId, x: event.clientX, y: event.clientY, pan: event.button === 1,
+        click: editing && event.button === 0 && !event.shiftKey
+      };
+      target.setPointerCapture(event.pointerId);
+      target.focus({ preventScroll: true });
+    });
+    target.addEventListener("pointermove", event => {
+      if (drag?.id !== event.pointerId) return;
+      const view = readView();
+      const dx = event.clientX - drag.x;
+      const dy = event.clientY - drag.y;
+      if (!dx && !dy) return;
+      if (drag.click && Math.hypot(dx, dy) < 5) return;
+      drag.click = false;
+      const height = Math.max(1, target.clientHeight);
+      if (editing && (drag.pan || event.shiftKey)) {
+        const { up } = SkyScene.cameraAxes(sceneView);
+        const distance = Math.max(18, Math.hypot(...sceneView.position));
+        const scale = 2 * distance * Math.tan(view.fov * Math.PI / 360) / height;
+        translateScene(-dx, dy, 0, scale, up);
+      } else {
+        const direction = editing && rotationCenter.value === "player" ? -1 : 1;
+        const sensitivity = direction * view.fov / height;
+        rotateView(-dx * sensitivity, dy * sensitivity);
+      }
+      drag.x = event.clientX;
+      drag.y = event.clientY;
+    });
+    target.addEventListener("pointerup", event => {
+      if (drag?.id === event.pointerId && drag.click &&
+          Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) {
+        sceneTools.pick(event.clientX, event.clientY);
+      }
+    });
+    target.addEventListener("lostpointercapture", () => { drag = null; });
+    target.addEventListener("wheel", event => {
       event.preventDefault();
-      pressedKeys.add(event.code);
-      return;
-    }
-    const view = activeView();
-    const step = event.shiftKey ? 12 : 4;
-    const changes = {
-      ArrowLeft: { yaw: view.yaw - step }, ArrowRight: { yaw: view.yaw + step },
-      ArrowUp: { pitch: view.pitch + step }, ArrowDown: { pitch: view.pitch - step },
-      "+": { fov: view.fov - step }, "=": { fov: view.fov - step }, "-": { fov: view.fov + step }
-    };
-    if (!Object.hasOwn(changes, event.key)) return;
-    event.preventDefault();
-    setView(changes[event.key]);
-  });
+      if (editing) {
+        const delta = event.deltaY * (event.deltaMode === 0 ? 1 : event.deltaMode === 1 ? 16 : target.clientHeight);
+        const scale = SkyScene.clamp(Math.hypot(...sceneView.position) * 0.0008, 0.025, 0.55);
+        translateScene(0, 0, 1, -SkyScene.clamp(delta, -160, 160) * scale);
+      } else {
+        setView({ fov: playerView.fov + Math.sign(event.deltaY) * 3.5 });
+      }
+    }, { passive: false });
+    target.addEventListener("keydown", event => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.key === "Home") {
+        event.preventDefault();
+        if (editing) resetSceneView();
+        else resetPlayerView();
+        return;
+      }
+      if (editing && (event.code === "KeyF" || event.key.toLowerCase() === "f")) {
+        event.preventDefault();
+        setSceneView(framedScene(sceneView));
+        return;
+      }
+      if (editing && event.key === "Escape" && selectedObject) {
+        selectSceneObject(null);
+      }
+      const movement = movementKeys.has(event.code) ? event.code : "Key" + event.key.toUpperCase();
+      if (editing && movementKeys.has(movement)) {
+        event.preventDefault();
+        fastMove = event.shiftKey;
+        pressedKeys.add(movement);
+        return;
+      }
+      const step = event.shiftKey ? 12 : 4;
+      const turns = {
+        ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, step], ArrowDown: [0, -step]
+      };
+      if (Object.hasOwn(turns, event.key)) {
+        event.preventDefault();
+        rotateView(...turns[event.key]);
+        return;
+      }
+      const zoom = { "+": -step, "=": -step, "-": step };
+      if (!Object.hasOwn(zoom, event.key)) return;
+      event.preventDefault();
+      setView({ fov: readView().fov + zoom[event.key] });
+    });
+  }
+
+  bindViewport(canvas, true);
+  bindViewport(playerCanvas, false);
+  canvas.addEventListener("contextmenu", event => event.preventDefault());
   canvas.addEventListener("keyup", event => {
     pressedKeys.delete(event.code);
+    pressedKeys.delete("Key" + event.key.toUpperCase());
     fastMove = event.shiftKey;
   });
-  canvas.addEventListener("blur", () => { pressedKeys.clear(); fastMove = false; });
-  window.addEventListener("blur", () => { pressedKeys.clear(); fastMove = false; });
+  function stopMoving() {
+    pressedKeys.clear();
+    fastMove = false;
+  }
+  canvas.addEventListener("blur", stopMoving);
+  window.addEventListener("blur", stopMoving);
 
-  modeButtons.forEach(button => button.addEventListener("click", () => setMode(button.dataset.view)));
   $("#skybox").addEventListener("click", event => {
     showSkybox = !showSkybox;
     event.currentTarget.setAttribute("aria-pressed", showSkybox);
@@ -591,7 +754,6 @@
   $("#bounds").addEventListener("click", event => {
     showBounds = !showBounds;
     event.currentTarget.setAttribute("aria-pressed", showBounds);
-    updateGuideLabel();
     redraw = true;
   });
   $("#terrain").addEventListener("click", event => {
@@ -603,43 +765,55 @@
     paused = !paused;
     showPauseState();
   });
-  $("#home-view").addEventListener("click", resetView);
+  axisView.addEventListener("change", () => {
+    const axis = axisView.value;
+    const direction = axisViews[axis];
+    if (direction) setSceneView(framedScene({ ...sceneView, ...direction }), axis);
+  });
+  $("#home-view").addEventListener("click", resetSceneView);
+  $("#home-player").addEventListener("click", resetPlayerView);
   $("#reset").addEventListener("click", () => {
-    setSettings(SkyScene.defaults);
-    playerView = { ...playerHome };
-    sceneView = framedScene({ yaw: 26, pitch: -22, fov: 48 });
-    updateCameraReadout();
+    setPreset(SkyScene.defaults);
+    resetPlayerView();
+    resetSceneView();
+    rotationCenter.value = "self";
     seconds = 0;
     showTerrain = true;
     $("#terrain").setAttribute("aria-pressed", "true");
-    selectTab("aurora", false);
+    selectSceneObject(null);
   });
 
-  const fullscreen = $("#fullscreen");
+  const fullscreenButtons = [...document.querySelectorAll("[data-fullscreen]")];
   function fullscreenState() {
-    const active = document.fullscreenElement === viewport || viewport.classList.contains("expanded");
-    updateIcon(fullscreen.firstElementChild, active ? "shrink" : "expand");
-    fullscreen.title = active ? "退出全屏" : "全屏预览";
-    fullscreen.setAttribute("aria-label", fullscreen.title);
-  }
-  fullscreen.addEventListener("click", async () => {
-    if (document.fullscreenElement === viewport) {
-      await document.exitFullscreen();
-    } else if (viewport.classList.contains("expanded")) {
-      viewport.classList.remove("expanded");
-    } else {
-      try {
-        await viewport.requestFullscreen();
-      } catch {
-        viewport.classList.add("expanded");
-      }
+    for (const button of fullscreenButtons) {
+      const pane = button.closest("[data-pane]");
+      const active = document.fullscreenElement === pane || pane.classList.contains("expanded");
+      updateIcon(button.firstElementChild, active ? "shrink" : "expand");
+      button.title = active ? "退出全屏" : "全屏预览";
+      button.setAttribute("aria-label", button.title);
     }
-    fullscreenState();
-  });
+  }
+  for (const button of fullscreenButtons) {
+    const pane = button.closest("[data-pane]");
+    button.addEventListener("click", async () => {
+      if (document.fullscreenElement === pane) {
+        await document.exitFullscreen();
+      } else if (pane.classList.contains("expanded")) {
+        pane.classList.remove("expanded");
+      } else {
+        try {
+          await pane.requestFullscreen();
+        } catch {
+          pane.classList.add("expanded");
+        }
+      }
+      fullscreenState();
+    });
+  }
   document.addEventListener("fullscreenchange", fullscreenState);
   document.addEventListener("keydown", event => {
-    if (event.key === "Escape" && viewport.classList.contains("expanded")) {
-      viewport.classList.remove("expanded");
+    if (event.key === "Escape") {
+      document.querySelector(".viewport.expanded")?.classList.remove("expanded");
       fullscreenState();
     }
   });
@@ -747,10 +921,21 @@
     status.textContent = "已开始下载 " + link.download;
   });
 
-  setMode(mode);
+  const rootItem = treeItem(scene.root);
+  $("#scene-tree").append(rootItem);
+  focusTreeItem(rootItem, false);
+  const workspace = SkyWorkspace.create($(".workspace"), workspaceLayout, layout => {
+    workspaceLayout = layout;
+    persist();
+  });
+  $("#reset-layout").addEventListener("click", () => workspace.reset());
+  // Frame the scene after applying the saved panel sizes.
+  resetSceneView();
   showPauseState();
   markPresets();
-  drawControls();
+  sceneTools.select(null);
   persist();
-  startRenderer();
+  attachRenderer(canvas);
+  attachRenderer(playerCanvas);
+  requestAnimationFrame(animate);
 })();

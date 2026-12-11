@@ -8,6 +8,9 @@
   <link rel="stylesheet" href="styles.css">
   <script defer src="aurora.js"></script>
   <script defer src="scene.js"></script>
+  <script defer src="scene-document.js"></script>
+  <script defer src="scene-tools.js"></script>
+  <script defer src="workspace.js"></script>
   <script defer src="forge-layers.js"></script>
   <script defer src="export.js"></script>
   <script defer src="zip.js"></script>
@@ -21,67 +24,116 @@
     </div>
   </header>
   <main class="shell">
-    <section class="page-intro" aria-labelledby="title">
-      <div>
-        <p class="eyebrow">MINECRAFT <span>/</span> CLIENT RENDERING</p>
-        <h1 id="title">天空渲染编辑器</h1>
-        <p class="intro-description">调整极光、星空和天空配色，实时预览并导出 Forge 渲染代码。</p>
-      </div>
+    <section class="workbar" aria-labelledby="title">
+      <h1 id="title">天空渲染编辑器</h1>
       <div class="actions">
+        <button id="reset-layout" class="button subtle" type="button"><span data-icon="layout"></span>重置布局</button>
         <button id="reset" class="button subtle" type="button"><span data-icon="reset"></span>恢复默认</button>
         <button id="open-export" class="button primary" type="button"><span data-icon="code"></span>导出 Forge 工程</button>
       </div>
     </section>
     <section class="workspace" aria-label="天空编辑工作区">
-      <div class="preview-area">
-        <section class="panel viewport" id="viewport" aria-labelledby="preview-title">
-          <div>
-            <div class="panel-head viewport-head">
-              <h2 id="preview-title"><span data-icon="view"></span>场景视口</h2>
-              <div class="view-modes" role="group" aria-label="视口镜头">
-                <button type="button" data-view="scene" aria-pressed="true"><span data-icon="cube"></span>场景</button>
-                <button type="button" data-view="player" aria-pressed="false"><span data-icon="camera"></span>玩家</button>
-              </div>
-              <div class="preview-tools" role="group" aria-label="视口工具">
-                <button id="terrain" type="button" class="icon-button" aria-label="地景参照" title="地景参照" aria-pressed="true" hidden><span data-icon="terrain"></span></button>
-                <button id="pause" type="button" class="icon-button" aria-label="暂停动画" title="暂停动画" aria-pressed="false"><span data-icon="pause"></span></button>
-                <button id="home-view" type="button" class="icon-button" aria-label="重置镜头" title="重置镜头"><span data-icon="home"></span></button>
-                <button id="fullscreen" type="button" class="icon-button" aria-label="全屏预览" title="全屏预览"><span data-icon="expand"></span></button>
-              </div>
-            </div>
-            <div id="scene-options" class="scene-options" role="group" aria-label="场景辅助显示">
-              <button id="skybox" type="button" class="view-option" aria-pressed="true"><span data-icon="cube"></span>天空盒</button>
-              <button id="bounds" type="button" class="view-option" aria-pressed="true"><span data-icon="bounds"></span>效果边界</button>
-              <span id="guide-label" class="guide-label" data-layer="aurora">极光范围</span>
-            </div>
-          </div>
-          <div class="surface">
-            <canvas id="sky" tabindex="0" aria-label="天空场景视口" aria-describedby="preview-help"></canvas>
-            <span id="live" class="live-pill"><span></span>实时</span>
-            <span id="heading" class="heading">北 · 000°</span>
-            <span id="player-marker" class="player-marker" aria-hidden="true" hidden>玩家镜头</span>
-            <span id="camera-position" class="camera-position"></span>
-            <div id="render-error" class="render-error" hidden></div>
-          </div>
-          <div class="preview-caption">
-            <span id="preview-help"></span>
-            <span id="fov">FOV 52°</span>
-          </div>
-        </section>
+      <section class="panel hierarchy" data-pane="hierarchy" data-slot="left" aria-labelledby="hierarchy-title">
+        <div class="panel-head">
+          <button type="button" class="icon-button dock-handle" data-dock-handle title="拖动交换面板位置" aria-label="移动场景层级面板"><span data-icon="grip"></span></button>
+          <h2 id="hierarchy-title">场景层级</h2>
+        </div>
+        <div id="scene-tree" class="scene-tree" role="tree" aria-label="天空场景"></div>
         <section class="presets" aria-labelledby="presets-title">
-          <h2 id="presets-title">天空预设</h2>
+          <h3 id="presets-title">天空预设</h3>
           <div class="preset-list" id="presets"></div>
         </section>
-      </div>
-      <aside class="panel settings" aria-labelledby="settings-title">
-        <div class="panel-head"><h2 id="settings-title"><span data-icon="sliders"></span>渲染参数</h2></div>
-        <div class="tabs" role="tablist" aria-label="渲染图层">
-          <button type="button" id="tab-aurora" role="tab" aria-selected="true" aria-controls="settings-content" data-tab="aurora"><span data-icon="aurora"></span>极光</button>
-          <button type="button" id="tab-stars" role="tab" aria-selected="false" aria-controls="settings-content" tabindex="-1" data-tab="stars"><span data-icon="stars"></span>星星</button>
-          <button type="button" id="tab-sky" role="tab" aria-selected="false" aria-controls="settings-content" tabindex="-1" data-tab="sky"><span data-icon="sky"></span>天空</button>
+      </section>
+
+      <section class="panel viewport" id="viewport" data-pane="scene" data-slot="upper" aria-labelledby="preview-title">
+        <div>
+          <div class="panel-head">
+            <button type="button" class="icon-button dock-handle" data-dock-handle title="拖动交换面板位置" aria-label="移动场景编辑面板"><span data-icon="grip"></span></button>
+            <h2 id="preview-title">场景编辑</h2>
+            <div class="preview-tools" role="group" aria-label="场景编辑视口工具">
+              <button id="pause" type="button" class="icon-button" aria-label="暂停动画" title="暂停动画" aria-pressed="false"><span data-icon="pause"></span></button>
+              <button id="home-view" type="button" class="icon-button" aria-label="重置场景镜头" title="重置场景镜头"><span data-icon="home"></span></button>
+              <button id="fullscreen-scene" type="button" class="icon-button" aria-label="全屏预览" title="全屏预览" data-fullscreen><span data-icon="expand"></span></button>
+            </div>
+          </div>
+          <div class="scene-options" role="group" aria-label="场景编辑工具">
+            <div class="transform-tools" role="group" aria-label="对象变换工具">
+              <button type="button" class="icon-button" data-tool="select" aria-pressed="true" aria-label="选择（V）" title="选择（V）"><span data-icon="select"></span></button>
+              <button type="button" class="icon-button" data-tool="move" aria-pressed="false" aria-label="移动（G）" title="移动（G）"><span data-icon="move"></span></button>
+              <button type="button" class="icon-button" data-tool="rotate" aria-pressed="false" aria-label="旋转（R）" title="旋转（R）"><span data-icon="rotate"></span></button>
+              <button type="button" class="icon-button" data-tool="scale" aria-pressed="false" aria-label="缩放（T）" title="缩放（T）"><span data-icon="scale"></span></button>
+            </div>
+            <button id="skybox" type="button" class="view-option" aria-pressed="true"><span data-icon="cube"></span>天空盒</button>
+            <button id="bounds" type="button" class="view-option" aria-pressed="true"><span data-icon="bounds"></span>效果边界</button>
+            <div class="scene-camera-options" role="group" aria-label="场景镜头">
+              <label>旋转中心
+                <select id="rotation-center">
+                  <option value="self">镜头自身</option>
+                  <option value="player">玩家镜头</option>
+                </select>
+              </label>
+              <label>轴向预设
+                <select id="axis-view">
+                  <option value="">选择轴向</option>
+                  <option value="+x">+X 东侧</option>
+                  <option value="-x">−X 西侧</option>
+                  <option value="+y">+Y 上方</option>
+                  <option value="-y">−Y 下方</option>
+                  <option value="+z">+Z 南侧</option>
+                  <option value="-z">−Z 北侧</option>
+                </select>
+              </label>
+            </div>
+          </div>
         </div>
-        <div id="settings-content" role="tabpanel" aria-labelledby="tab-aurora" class="settings-content"></div>
+        <div class="surface scene-editing">
+          <canvas id="sky" tabindex="0" aria-label="天空场景视口" aria-describedby="preview-help"></canvas>
+          <span id="heading" class="heading"></span>
+          <div id="scene-handles" class="scene-handles" role="group" aria-label="变换手柄" hidden></div>
+          <span id="camera-position" class="camera-position"></span>
+          <div class="render-error" hidden></div>
+        </div>
+        <div class="preview-caption">
+          <span id="preview-help">单击选取 · 拖动旋转 · 中键平移 · WASD / QE 移动 · 滚轮推进 · F 聚焦</span>
+          <span id="fov" class="fov"></span>
+        </div>
+      </section>
+
+      <section class="panel viewport" id="player-viewport" data-pane="player" data-slot="lower" aria-labelledby="player-title">
+        <div class="panel-head">
+          <button type="button" class="icon-button dock-handle" data-dock-handle title="拖动交换面板位置" aria-label="移动玩家视角面板"><span data-icon="grip"></span></button>
+          <h2 id="player-title">玩家视角</h2>
+          <div class="preview-tools" role="group" aria-label="玩家视角工具">
+            <button id="terrain" type="button" class="icon-button" aria-label="地景参照" title="地景参照" aria-pressed="true"><span data-icon="terrain"></span></button>
+            <button id="home-player" type="button" class="icon-button" aria-label="重置玩家镜头" title="重置玩家镜头"><span data-icon="home"></span></button>
+            <button id="fullscreen-player" type="button" class="icon-button" aria-label="全屏预览" title="全屏预览" data-fullscreen><span data-icon="expand"></span></button>
+          </div>
+        </div>
+        <div class="surface">
+          <canvas id="player-sky" tabindex="0" aria-label="玩家视角预览" aria-describedby="player-help"></canvas>
+          <span id="live" class="live-pill"><span></span>实时</span>
+          <span id="player-heading" class="heading"></span>
+          <div class="render-error" hidden></div>
+        </div>
+        <div class="preview-caption">
+          <span id="player-help">拖动或用方向键转向 · 滚轮调整视野</span>
+          <span id="player-fov" class="fov"></span>
+        </div>
+      </section>
+
+      <aside class="panel settings" data-pane="inspector" data-slot="right" aria-labelledby="settings-title">
+        <div class="panel-head">
+          <button type="button" class="icon-button dock-handle" data-dock-handle title="拖动交换面板位置" aria-label="移动检查器面板"><span data-icon="grip"></span></button>
+          <h2 id="settings-title">检查器</h2>
+        </div>
+        <div id="settings-content" class="settings-content">
+          <p class="inspector-empty">在场景或层级中选择对象</p>
+        </div>
       </aside>
+
+      <div class="workspace-divider" data-divider="left" role="separator" tabindex="0" aria-label="调整左侧宽度" aria-orientation="vertical"></div>
+      <div class="workspace-divider" data-divider="right" role="separator" tabindex="0" aria-label="调整右侧宽度" aria-orientation="vertical"></div>
+      <div class="workspace-divider" data-divider="center" role="separator" tabindex="0" aria-label="调整上下窗口高度" aria-orientation="horizontal"></div>
     </section>
     <footer><span><span class="target-dot"></span>参数保存在此浏览器</span><span>Minecraft 1.20.1 <span class="divider"></span> Forge 47.x <span class="divider"></span> Java 17</span></footer>
   </main>

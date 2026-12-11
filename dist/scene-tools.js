@@ -1,0 +1,137 @@
+(() => {
+  "use strict";
+
+  const transforms = {
+    aurora: {
+      move: [["azimuth", "方位", "x"], ["altitude", "基底高度", "y"]],
+      rotate: [["azimuth", "方位", "x"]],
+      scale: [["span", "跨度", "x"], ["height", "帷幕高度", "y"]]
+    },
+    stars: { scale: [["size", "角半径", "x"]] },
+    camera: {
+      rotate: [["yaw", "朝向", "x"], ["pitch", "俯仰", "y"]],
+      scale: [["fov", "视野", "x"]]
+    }
+  };
+  const shortcuts = { KeyV: "select", KeyG: "move", KeyR: "rotate", KeyT: "scale" };
+
+  function create({ viewport, canvas, onSelect, read, write, ranges, redraw }) {
+    const buttons = [...viewport.querySelectorAll("[data-tool]")];
+    const handles = viewport.querySelector("#scene-handles");
+    let selected = null;
+    let tool = "select";
+    let frame;
+
+    function createHandle([key, label, axis]) {
+      const handle = document.createElement("button");
+      const [min, max, step] = ranges[key];
+      handle.type = "button";
+      handle.className = "scene-handle";
+      handle.dataset.key = key;
+      handle.dataset.axis = axis;
+      handle.textContent = (axis === "x" ? "↔ " : "↕ ") + label;
+      handle.title = label + "（拖动或用方向键调整）";
+      handle.setAttribute("role", "slider");
+      handle.setAttribute("aria-label", label);
+      handle.setAttribute("aria-valuemin", min);
+      handle.setAttribute("aria-valuemax", max);
+      handle.setAttribute("aria-orientation", axis === "x" ? "horizontal" : "vertical");
+      let drag;
+      const coordinate = event => axis === "x" ? event.clientX : -event.clientY;
+
+      handle.addEventListener("pointerdown", event => {
+        if (!event.isPrimary || event.button !== 0) return;
+        event.preventDefault();
+        drag = { id: event.pointerId, start: coordinate(event), value: read(key) };
+        handle.focus({ preventScroll: true });
+        handle.setPointerCapture(event.pointerId);
+      });
+      handle.addEventListener("pointermove", event => {
+        if (drag?.id !== event.pointerId) return;
+        const travel = Math.max(180, Math.min(360, canvas.clientHeight));
+        const delta = (coordinate(event) - drag.start) * (max - min) / travel;
+        write(key, Math.round((drag.value + delta) / step) * step);
+      });
+      const cancel = () => {
+        if (!drag) return;
+        write(key, drag.value);
+        if (handle.hasPointerCapture(drag.id)) handle.releasePointerCapture(drag.id);
+        drag = null;
+      };
+      handle.addEventListener("pointercancel", cancel);
+      handle.addEventListener("lostpointercapture", () => { drag = null; });
+      handle.addEventListener("keydown", event => {
+        if (event.key === "Escape" && drag) {
+          event.stopPropagation();
+          cancel();
+          return;
+        }
+        const values = { Home: min, End: max, ArrowRight: read(key) + step, ArrowUp: read(key) + step,
+          ArrowLeft: read(key) - step, ArrowDown: read(key) - step };
+        if (!Object.hasOwn(values, event.key)) return;
+        event.preventDefault();
+        write(key, Math.round(values[event.key] / step) * step);
+      });
+      return handle;
+    }
+
+    function refreshHandles() {
+      for (const handle of handles.children) {
+        const value = read(handle.dataset.key);
+        handle.setAttribute("aria-valuenow", value);
+        handle.setAttribute("aria-valuetext", value + "°");
+      }
+    }
+
+    function setTool(next) {
+      tool = next;
+      const available = transforms[selected?.type];
+      if (tool !== "select" && !available?.[tool]) tool = "select";
+      for (const button of buttons) {
+        const name = button.dataset.tool;
+        button.disabled = name !== "select" && !available?.[name];
+        button.setAttribute("aria-pressed", name === tool);
+      }
+      handles.replaceChildren(...(available?.[tool] ?? []).map(createHandle));
+      refreshHandles();
+      redraw();
+    }
+
+    function select(node) {
+      selected = node;
+      setTool(tool);
+    }
+
+    function layout(nextFrame) {
+      frame = nextFrame;
+      const width = canvas.clientWidth;
+      const height = canvas.clientHeight;
+      const [x, y] = frame?.anchors[selected?.type] ?? [-1, -1];
+      handles.hidden = !handles.childElementCount || x < 0 || x > width || y < 0 || y > height;
+      if (handles.hidden) return;
+      const inset = Math.min(handles.offsetWidth / 2 + 4, width / 2);
+      handles.style.left = SkyScene.clamp(x, inset, width - inset) + "px";
+      handles.style.top = SkyScene.clamp(y + 10, 4, Math.max(4, height - handles.offsetHeight - 4)) + "px";
+    }
+
+    buttons.forEach(button => button.addEventListener("click", () => setTool(button.dataset.tool)));
+    viewport.addEventListener("keydown", event => {
+      const next = shortcuts[event.code] ?? shortcuts["Key" + event.key.toUpperCase()];
+      if (!next || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (next !== "select" && !transforms[selected?.type]?.[next]) return;
+      event.preventDefault();
+      if (tool !== next) setTool(next);
+    });
+
+    return {
+      select, layout, refreshHandles,
+      pick(clientX, clientY) {
+        if (!frame) return;
+        const { left, top } = canvas.getBoundingClientRect();
+        onSelect(frame.pick(clientX - left, clientY - top));
+      }
+    };
+  }
+
+  globalThis.SkySceneTools = Object.freeze({ create });
+})();

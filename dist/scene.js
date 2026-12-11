@@ -98,6 +98,28 @@
       forward: position(angle, elevation, 1)
     };
   }
+
+  function eyeOnSphere(view, distance) {
+    return cameraAxes(view).forward.map(axis => Math.abs(axis) < 1e-12 ? 0 : -axis * distance);
+  }
+
+  function frameSceneView(view, aspect) {
+    const corner = Math.atan(Math.tan(view.fov * DEG / 2) * clamp(aspect, 0.25, 1) * 0.83);
+    const distance = SKY_RADIUS / Math.sin(corner);
+    return { ...view, position: eyeOnSphere(view, distance) };
+  }
+
+  function orbitAroundPlayer(view, yawDelta, pitchDelta) {
+    // The player camera is at the world origin. Derive the orbit angles from the
+    // eye position so switching modes also works after panning or free rotation.
+    const [x, y, z] = view.position;
+    const horizontal = Math.hypot(x, z);
+    const distance = Math.hypot(horizontal, y);
+    const yaw = (horizontal > 1e-9 ? Math.atan2(-x, z) / DEG : view.yaw) + yawDelta;
+    const pitch = clamp((distance ? Math.atan2(-y, horizontal) / DEG : view.pitch) + pitchDelta, -90, 90);
+    return { yaw, pitch, position: eyeOnSphere({ yaw, pitch }, distance || 1) };
+  }
+
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   const vertex = (point, color, alpha = 1) => [...point, ...color, alpha];
 
@@ -291,6 +313,67 @@
     }
   }
 
+  function sceneFrame(settings, view, aspect, height, stars, frustum, showSkybox) {
+    const { right, up, forward } = cameraAxes(view);
+    const eye = view.position;
+    const width = height * aspect;
+    const focalLength = height / (2 * Math.tan(view.fov * DEG / 2));
+    const project = point => {
+      const offset = point.map((value, i) => value - eye[i]);
+      const depth = dot(offset, forward);
+      if (depth <= 0.1) return null;
+      return [width / 2 + dot(offset, right) * focalLength / depth,
+        height / 2 - dot(offset, up) * focalLength / depth];
+    };
+    const { halfSpan, bottom, top } = SkyAurora.bounds(settings);
+    const azimuth = settings.azimuth * DEG;
+    const points = {
+      aurora: position(azimuth, (bottom + top) / 2, SKY_RADIUS - 0.5),
+      stars: position(-65 * DEG, 49 * DEG, 88),
+      sky: position(-30 * DEG, -39 * DEG, SKY_RADIUS),
+      camera: [0, 0, 0]
+    };
+    const anchors = Object.fromEntries(Object.entries(points).map(([type, point]) => [type, project(point)]));
+
+    function pick(x, y) {
+      // Match the visible frustum before testing the procedural layers behind it.
+      for (let i = 0; i < frustum.length; i += 14) {
+        const a = project(frustum.data.subarray(i, i + 3));
+        const b = project(frustum.data.subarray(i + 7, i + 10));
+        if (!a || !b) continue;
+        const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+        const lengthSquared = dx * dx + dy * dy;
+        if (!lengthSquared) continue;
+        const t = clamp(((x - a[0]) * dx + (y - a[1]) * dy) / lengthSquared, 0, 1);
+        if (Math.hypot(a[0] + t * dx - x, a[1] + t * dy - y) <= 5) return "camera";
+      }
+
+      const ray = forward.map((axis, i) =>
+        axis + ((x - width / 2) * right[i] - (y - height / 2) * up[i]) / focalLength);
+      const lengthSquared = dot(ray, ray);
+      const along = dot(eye, ray);
+      const discriminant = along * along - lengthSquared * (dot(eye, eye) - SKY_RADIUS ** 2);
+      const hits = discriminant >= 0
+        ? [-1, 1].map(sign => (-along + sign * Math.sqrt(discriminant)) / lengthSquared).filter(t => t > 0.1)
+        : [];
+      if (settings.aurora && settings.opacity > 0 && hits.some(t => {
+        const [px, py, pz] = eye.map((value, i) => value + t * ray[i]);
+        const elevation = Math.asin(clamp(py / SKY_RADIUS, -1, 1));
+        const period = TAU / settings.auroraCount;
+        const offset = Math.atan2(px, -pz) - azimuth;
+        const fromCenter = offset - Math.round(offset / period) * period;
+        return elevation >= bottom && elevation <= top && Math.abs(fromCenter) <= halfSpan;
+      })) return "aurora";
+      if (settings.stars && settings.brightness > 0 && stars.some(({ center }) => {
+        const point = project(center);
+        return point && Math.hypot(x - point[0], y - point[1]) <= 3;
+      })) return "stars";
+      return showSkybox && hits.length ? "sky" : null;
+    }
+
+    return { anchors, pick };
+  }
+
   function createRenderer(canvas) {
     const gl = canvas.getContext("webgl2", { alpha: false, antialias: true, depth: false });
     if (!gl) throw new Error("WebGL 2 unavailable");
@@ -393,7 +476,7 @@
     let frustumView;
     let frustumAspect;
 
-    return (settings, view, time, { playerView, showTerrain, showSkybox, showBounds, layer }) => {
+    return (settings, view, time, { playerView, playerAspect, showTerrain, showSkybox, showBounds, layer }) => {
       const ratio = Math.min(window.devicePixelRatio || 1, 2);
       const width = Math.max(1, Math.round(canvas.clientWidth * ratio));
       const height = Math.max(1, Math.round(canvas.clientHeight * ratio));
@@ -472,21 +555,19 @@
         }
         draw(boundsMesh, boundsBuffer, gl.LINES);
       }
-      if (frustumView !== playerView || frustumAspect !== aspect) {
-        playerFrustum(frustumMesh, playerView, aspect);
+      const previewAspect = playerAspect ?? aspect;
+      if (frustumView !== playerView || frustumAspect !== previewAspect) {
+        playerFrustum(frustumMesh, playerView, previewAspect);
         upload(frustumMesh, frustumBuffer, gl.DYNAMIC_DRAW);
         frustumView = playerView;
-        frustumAspect = aspect;
+        frustumAspect = previewAspect;
       }
       draw(frustumMesh, frustumBuffer, gl.LINES);
 
-      const depth = -dot(eye, forward);
-      if (depth <= 0.1) return null;
-      return { x: 0.5 - dot(eye, right) * zoom / (depth * aspect * 2),
-        y: 0.5 + dot(eye, up) * zoom / (depth * 2) };
+      return sceneFrame(settings, view, aspect, canvas.clientHeight, stars, frustumMesh, showSkybox);
     };
   }
 
   globalThis.SkyScene = Object.freeze({ defaults, presets, ranges, maxStops: MAX_STOPS,
-    radius: SKY_RADIUS, normalize, clamp, createRenderer, cameraAxes, gradientColor, gradientCss });
+    radius: SKY_RADIUS, normalize, clamp, createRenderer, cameraAxes, frameSceneView, orbitAroundPlayer, gradientColor, gradientCss });
 })();
