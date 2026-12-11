@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101214">
+  <title>天空工坊 · Minecraft 天空渲染编辑器</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="aurora.js"></script>
+  <script defer src="scene.js"></script>
+  <script defer src="export.js"></script>
+  <script defer src="editor.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <div class="brand"><span class="brand-icon" data-icon="brand"></span><span>天空工坊<span class="wordmark">SKY WORKSHOP</span></span></div>
+      <div class="header-target"><span class="target-dot"></span>Forge <span>1.20.1</span></div>
+    </div>
+  </header>
+  <main class="shell">
+    <section class="page-intro" aria-labelledby="title">
+      <div>
+        <p class="eyebrow">MINECRAFT <span>/</span> CLIENT RENDERING</p>
+        <h1 id="title">天空渲染编辑器</h1>
+        <p class="intro-description">调整极光、星空和天空配色，实时预览并导出 Forge 渲染代码。</p>
+      </div>
+      <div class="actions">
+        <button id="reset" class="button subtle" type="button"><span data-icon="reset"></span>恢复默认</button>
+        <button id="open-export" class="button primary" type="button"><span data-icon="code"></span>导出 Java</button>
+      </div>
+    </section>
+    <section class="workspace" aria-label="天空编辑工作区">
+      <div class="preview-area">
+        <section class="panel viewport" id="viewport" aria-labelledby="preview-title">
+          <div>
+            <div class="panel-head viewport-head">
+              <h2 id="preview-title"><span data-icon="view"></span>场景视口</h2>
+              <div class="view-modes" role="group" aria-label="视口镜头">
+                <button type="button" data-view="scene" aria-pressed="true"><span data-icon="cube"></span>场景</button>
+                <button type="button" data-view="player" aria-pressed="false"><span data-icon="camera"></span>玩家</button>
+              </div>
+              <div class="preview-tools" role="group" aria-label="视口工具">
+                <button id="terrain" type="button" class="icon-button" aria-label="地景参照" title="地景参照" aria-pressed="true" hidden><span data-icon="terrain"></span></button>
+                <button id="pause" type="button" class="icon-button" aria-label="暂停动画" title="暂停动画" aria-pressed="false"><span data-icon="pause"></span></button>
+                <button id="home-view" type="button" class="icon-button" aria-label="重置镜头" title="重置镜头"><span data-icon="home"></span></button>
+                <button id="fullscreen" type="button" class="icon-button" aria-label="全屏预览" title="全屏预览"><span data-icon="expand"></span></button>
+              </div>
+            </div>
+            <div id="scene-options" class="scene-options" role="group" aria-label="场景辅助显示">
+              <button id="skybox" type="button" class="view-option" aria-pressed="true"><span data-icon="cube"></span>天空盒</button>
+              <button id="bounds" type="button" class="view-option" aria-pressed="true"><span data-icon="bounds"></span>效果边界</button>
+              <span id="guide-label" class="guide-label" data-layer="aurora">极光范围</span>
+            </div>
+          </div>
+          <div class="surface">
+            <canvas id="sky" tabindex="0" aria-label="天空场景视口" aria-describedby="preview-help"></canvas>
+            <span id="live" class="live-pill"><span></span>实时</span>
+            <span id="heading" class="heading">北 · 000°</span>
+            <span id="player-marker" class="player-marker" aria-hidden="true" hidden>玩家镜头</span>
+            <span id="camera-position" class="camera-position"></span>
+            <div id="render-error" class="render-error" hidden></div>
+          </div>
+          <div class="preview-caption">
+            <span id="preview-help"></span>
+            <span id="fov">FOV 52°</span>
+          </div>
+        </section>
+        <section class="presets" aria-labelledby="presets-title">
+          <h2 id="presets-title">天空预设</h2>
+          <div class="preset-list" id="presets"></div>
+        </section>
+      </div>
+      <aside class="panel settings" aria-labelledby="settings-title">
+        <div class="panel-head"><h2 id="settings-title"><span data-icon="sliders"></span>渲染参数</h2></div>
+        <div class="tabs" role="tablist" aria-label="渲染图层">
+          <button type="button" id="tab-aurora" role="tab" aria-selected="true" aria-controls="settings-content" data-tab="aurora"><span data-icon="aurora"></span>极光</button>
+          <button type="button" id="tab-stars" role="tab" aria-selected="false" aria-controls="settings-content" tabindex="-1" data-tab="stars"><span data-icon="stars"></span>星星</button>
+          <button type="button" id="tab-sky" role="tab" aria-selected="false" aria-controls="settings-content" tabindex="-1" data-tab="sky"><span data-icon="sky"></span>天空</button>
+        </div>
+        <div id="settings-content" role="tabpanel" aria-labelledby="tab-aurora" class="settings-content"></div>
+      </aside>
+    </section>
+    <footer><span><span class="target-dot"></span>参数保存在此浏览器</span><span>Minecraft 1.20.1 <span class="divider"></span> Forge 47.x <span class="divider"></span> Java 17</span></footer>
+  </main>
+  <dialog id="export" aria-labelledby="export-title">
+    <div class="dialog-head">
+      <div><h2 id="export-title">导出 Forge 天空代码</h2><p>生成可注册的客户端渲染类，适用于 Minecraft 1.20.1。</p></div>
+      <button id="close-export" class="icon-button" type="button" title="关闭" aria-label="关闭"><span data-icon="close"></span></button>
+    </div>
+    <div class="dialog-body">
+      <form class="export-fields" id="export-fields" autocomplete="off">
+        <label>Java 包名<input id="package-name" spellcheck="false" required></label>
+        <label>Java 类名<input id="class-name" spellcheck="false" required></label>
+        <label>Mod ID<input id="mod-id" spellcheck="false" required></label>
+        <label>效果路径<input id="effects-path" spellcheck="false" required></label>
+      </form>
+      <p id="export-error" class="export-error" role="status" hidden></p>
+      <div class="code-header"><span id="java-name"></span><button class="button subtle" type="button" id="copy-markdown">复制 Markdown 代码块</button></div>
+      <pre id="java-preview" tabindex="0" aria-label="生成的 Java 代码"><code id="java-code"></code></pre>
+      <div class="binding"><p>将这一行合并到目标维度类型的 JSON 中，并把 Java 类放到对应的包目录。</p><code id="effects-json"></code></div>
+    </div>
+    <div class="dialog-footer">
+      <span id="export-status" role="status"></span>
+      <button class="button subtle" type="button" id="save-java"><span data-icon="download"></span>下载 .java</button>
+      <button class="button primary" type="button" id="copy-java"><span data-icon="copy"></span>复制 Java</button>
+    </div>
+  </dialog>
+</body>
+</html>
