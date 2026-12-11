@@ -3,11 +3,20 @@
 
   const transforms = {
     aurora: {
-      move: [["azimuth", "方位", "x"], ["altitude", "基底高度", "y"]],
-      rotate: [["azimuth", "方位", "x"]],
-      scale: [["span", "跨度", "x"], ["height", "帷幕高度", "y"]]
+      move: [["rangeYaw", "轴向方位", "x"], ["rangePitch", "轴向仰角", "y"]],
+      rotate: [["rangeRoll", "绕轴旋转", "x"]],
+      scale: [["rangeSweep", "扫过角", "x"], ["rangeOuter", "外角", "y"]]
     },
-    stars: { scale: [["size", "角半径", "x"]] },
+    stars: {
+      move: [["rangeYaw", "轴向方位", "x"], ["rangePitch", "轴向仰角", "y"]],
+      rotate: [["rangeRoll", "绕轴旋转", "x"]],
+      scale: [["size", "星星角半径", "x"], ["rangeOuter", "范围外角", "y"]]
+    },
+    planet: {
+      move: [["rangeYaw", "中心方位", "x"], ["rangePitch", "中心仰角", "y"]],
+      rotate: [["rangeRoll", "贴图旋转", "x"]],
+      scale: [["rangeRadius", "行星角半径", "x"]]
+    },
     camera: {
       rotate: [["yaw", "朝向", "x"], ["pitch", "俯仰", "y"]],
       scale: [["fov", "视野", "x"]]
@@ -125,6 +134,12 @@
 
     return {
       select, layout, refreshHandles,
+      planetDrag(clientX, clientY) {
+        if (selected?.type !== "planet" || !["move", "scale"].includes(tool)) return null;
+        const { left, top } = canvas.getBoundingClientRect();
+        const update = frame?.planetDrag(clientX - left, clientY - top, tool);
+        return update && ((x, y) => update(x - left, y - top));
+      },
       pick(clientX, clientY) {
         if (!frame) return;
         const { left, top } = canvas.getBoundingClientRect();

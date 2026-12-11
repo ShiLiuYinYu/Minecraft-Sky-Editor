@@ -6,9 +6,10 @@
   const defaults = Object.freeze({
     aurora: true, gradient: [stop(0, "#14e48f"), stop(32, "#199c9f"), stop(100, "#34489d")],
     auroraCount: 1, lowerSoftness: 0.14, upperSoftness: 0.83, streakDensity: 16, gapDensity: 8, gapDepth: 0.48,
-    opacity: 0.87, ribbons: 2, azimuth: 0, span: 144, altitude: 10, height: 30, wave: 0.72, speed: 0.55,
+    opacity: 0.87, ribbons: 2, wave: 0.72, speed: 0.55,
     stars: true, starColor: "#dceaff", count: 1800, brightness: 0.86, size: 0.10, twinkle: 0.48, seed: 2024,
-    zenith: "#070d22", horizon: "#203a55", nadir: "#08121e"
+    zenith: "#070d22", horizon: "#203a55", nadir: "#08121e",
+    planet: false, planetTexture: ""
   });
   const presets = [
     { name: "翡翠之夜", settings: defaults },
@@ -26,12 +27,11 @@
   const ranges = Object.freeze({
     auroraCount: [1, 4, 1], lowerSoftness: [0, 1, 0.01], upperSoftness: [0, 1, 0.01],
     streakDensity: [0, 24, 1], gapDensity: [0, 24, 1], gapDepth: [0, 1, 0.01],
-    opacity: [0, 1, 0.01], ribbons: [1, 5, 1], azimuth: [-180, 180, 1], span: [25, 300, 1],
-    altitude: [-6, 50, 1], height: [4, 45, 1], wave: [0, 1.6, 0.01], speed: [0, 2, 0.01],
+    opacity: [0, 1, 0.01], ribbons: [1, 5, 1], wave: [0, 1.6, 0.01], speed: [0, 2, 0.01],
     count: [0, 4000, 50], brightness: [0, 1, 0.01], size: [0.03, 0.3, 0.01], twinkle: [0, 1, 0.01],
     seed: [0, 2147483647, 1]
   });
-  const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+  const { clamp, position, dot, DEG, TAU } = SkyRange;
   const isColor = value => typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
   function normalizeGradient(settings) {
     let gradient = defaults.gradient;
@@ -50,9 +50,11 @@
   }
 
   function normalize(settings) {
-    return Object.fromEntries(Object.entries(defaults).map(([key, initial]) => {
-      const value = settings?.[key];
+    settings = settings ?? {};
+    const normalized = Object.fromEntries(Object.entries(defaults).map(([key, initial]) => {
+      const value = settings[key];
       if (key === "gradient") return [key, normalizeGradient(settings)];
+      if (key === "planetTexture") return [key, SkyPlanet.normalizeTexture(value)];
       if (typeof initial === "boolean" && typeof value === "boolean") return [key, value];
       if (typeof initial === "string" && isColor(value)) {
         return [key, value.toLowerCase()];
@@ -63,15 +65,23 @@
       }
       return [key, initial];
     }));
+    normalized.auroraRange = SkyRange.normalize(settings.auroraRange,
+      SkyAurora.legacyRange({ ...settings, ribbons: normalized.ribbons }));
+    normalized.starRange = SkyRange.normalize(settings.starRange, SkyRange.stars);
+    normalized.planetRange = SkyRange.normalize({ ...settings.planetRange, start: 0, inner: 0, sweep: 360 }, SkyRange.planet);
+    normalized.planetRange.outer = clamp(normalized.planetRange.outer, ...SkyRange.fields.radius.slice(0, 2));
+    return normalized;
+  }
+
+  function auroraFacing(settings) {
+    const area = SkyRange.region(settings.auroraRange);
+    return SkyRange.angles(SkyRange.point(area, area.start + area.sweep / 2, (area.inner + area.outer) / 2)).yaw;
   }
 
   const { sin, cos, PI } = Math;
-  const TAU = PI * 2;
-  const DEG = PI / 180;
   const SKY_BANDS = 24;
   const SKY_SLICES = 64;
   const SKY_RADIUS = 96;
-  const STAR_MIN_Y = -0.10;
   const mix = (a, b, t) => a + (b - a) * t;
   const rgb = hex => [1, 3, 5].map(offset => parseInt(hex.slice(offset, offset + 2), 16) / 255);
   const tint = (a, b, t) => a.map((channel, i) => mix(channel, b[i], t));
@@ -86,9 +96,6 @@
   function gradientCss(stops) {
     return "linear-gradient(to right, " + stops.map(({ at, color }) => color + " " + at + "%").join(", ") + ")";
   }
-  const position = (angle, elevation, radius) => [
-    sin(angle) * cos(elevation) * radius, sin(elevation) * radius, -cos(angle) * cos(elevation) * radius
-  ];
   function cameraAxes({ yaw, pitch }) {
     const angle = yaw * DEG;
     const elevation = pitch * DEG;
@@ -120,7 +127,6 @@
     return { yaw, pitch, position: eyeOnSphere({ yaw, pitch }, distance || 1) };
   }
 
-  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   const vertex = (point, color, alpha = 1) => [...point, ...color, alpha];
 
   class Mesh {
@@ -176,22 +182,32 @@
   }
 
   function starField(settings) {
+    const area = SkyRange.region(settings.starRange);
+    if (area.inner >= area.outer) return [];
     const random = seeded(settings.seed);
     return Array.from({ length: settings.count }, () => {
-      const angle = TAU * random();
-      const elevation = Math.asin(STAR_MIN_Y + (1 - STAR_MIN_Y) * random());
+      const { center: direction, side, inward, margin } = SkyRange.sample(area, random(), random());
       const scale = 0.38 + 1.5 * random() ** 3;
       const energy = 0.28 + 0.72 * random() ** 1.6;
       const phase = TAU * random();
       const radius = 94;
-      const extent = radius * settings.size * DEG * scale;
-      const center = position(angle, elevation, radius);
-      const east = [cos(angle) * extent, 0, sin(angle) * extent];
-      const up = position(angle, elevation + PI / 2, extent);
-      const rim = [up, east, up.map(x => -x), east.map(x => -x)].map(direction =>
-        direction.map((x, i) => x + center[i]));
+      const extent = radius * Math.min(settings.size * DEG * scale, Math.max(0, margin));
+      const center = direction.map(value => value * radius);
+      const rim = [inward, side, inward.map(x => -x), side.map(x => -x)].map(tangent =>
+        tangent.map((value, i) => value * extent + center[i]));
       return { center, rim, energy, phase };
     });
+  }
+
+  function planetMesh(range) {
+    const grid = SkyPlanet.vertices(range);
+    const mesh = new Mesh(SkyPlanet.rings * SkyPlanet.slices * 6);
+    for (let ring = 0; ring < SkyPlanet.rings; ring++) {
+      for (let slice = 0; slice < SkyPlanet.slices; slice++) {
+        mesh.quad(grid[ring][slice], grid[ring][slice + 1], grid[ring + 1][slice + 1], grid[ring + 1][slice]);
+      }
+    }
+    return mesh;
   }
 
   function drawStars(mesh, stars, settings, time) {
@@ -286,34 +302,35 @@
   function effectBounds(mesh, settings, layer) {
     mesh.length = 0;
     const radius = SKY_RADIUS - 0.5;
-    if (layer === "stars" && settings.stars && settings.count > 0 && settings.brightness > 0) {
-      const color = rgb("#aabaff");
-      const elevation = Math.asin(STAR_MIN_Y) - settings.size * (0.38 + 1.5) * DEG;
-      arc(mesh, 96, t => position(t * TAU, elevation, radius), color, 0.95);
-    }
     if (layer === "sky") {
       const color = rgb("#86d8ef");
       arc(mesh, 96, t => position(t * TAU, 0, SKY_RADIUS), color, 0.95);
       arc(mesh, 96, t => [0, cos(t * TAU) * SKY_RADIUS, sin(t * TAU) * SKY_RADIUS], color, 0.85);
     }
-    if (layer !== "aurora" || !settings.aurora || !settings.opacity) return;
-
-    const color = rgb("#ffca78");
-    const { halfSpan, bottom, top } = SkyAurora.bounds(settings);
-    for (let i = 0; i < settings.auroraCount; i++) {
-      const center = settings.azimuth * DEG + TAU * i / settings.auroraCount;
-      const point = (azimuth, elevation) => position(azimuth, elevation, radius);
-      for (const elevation of [bottom, top]) {
-        arc(mesh, 48, t => point(center + (2 * t - 1) * halfSpan, elevation), color, 0.94);
+    const layers = {
+      aurora: () => [SkyAurora.regions(settings), "#ffca78", radius],
+      stars: () => [[SkyRange.region(settings.starRange)], "#aabaff", radius],
+      planet: () => [[SkyRange.region(settings.planetRange)], "#efc6a3", SkyPlanet.radius]
+    };
+    if (!layers[layer]) return;
+    const [regions, hex, distance] = layers[layer]();
+    const color = rgb(hex);
+    for (const area of regions) {
+      if (area.inner >= area.outer) continue;
+      for (const edge of [area.inner, area.outer]) {
+        if (edge > 0 && edge < PI) {
+          arc(mesh, 96, t => SkyRange.point(area, area.start + area.sweep * t, edge, distance), color, 0.94);
+        }
       }
-      for (const azimuth of [center - halfSpan, center + halfSpan]) {
-        arc(mesh, 20, t => point(azimuth, mix(bottom, top, t)), color, 0.94);
+      if (area.sweep < TAU) {
+        for (const angle of [area.start, area.start + area.sweep]) {
+          arc(mesh, 24, t => SkyRange.point(area, angle, mix(area.inner, area.outer, t), distance), color, 0.94);
+        }
       }
-      arc(mesh, 20, t => point(center, mix(bottom, top, t)), color, 0.32);
     }
   }
 
-  function sceneFrame(settings, view, aspect, height, stars, frustum, showSkybox) {
+  function sceneFrame(settings, view, aspect, height, stars, frustum, showSkybox, showPlanet) {
     const { right, up, forward } = cameraAxes(view);
     const eye = view.position;
     const width = height * aspect;
@@ -325,15 +342,60 @@
       return [width / 2 + dot(offset, right) * focalLength / depth,
         height / 2 - dot(offset, up) * focalLength / depth];
     };
-    const { halfSpan, bottom, top } = SkyAurora.bounds(settings);
-    const azimuth = settings.azimuth * DEG;
+    const auroraAreas = SkyAurora.regions(settings);
+    const aurora = auroraAreas[0];
+    const starArea = SkyRange.region(settings.starRange);
+    const planet = SkyRange.region(settings.planetRange);
+    const areaCenter = (area, fraction) => SkyRange.point(area, area.start + area.sweep * fraction,
+      (area.inner + area.outer) / 2, SKY_RADIUS - 0.5);
     const points = {
-      aurora: position(azimuth, (bottom + top) / 2, SKY_RADIUS - 0.5),
-      stars: position(-65 * DEG, 49 * DEG, 88),
+      aurora: areaCenter(aurora, 0.5),
+      stars: areaCenter(starArea, starArea.sweep === TAU ? 0.82 : 0.5),
+      planet: planet.axis.map(value => value * SkyPlanet.radius),
       sky: position(-30 * DEG, -39 * DEG, SKY_RADIUS),
       camera: [0, 0, 0]
     };
     const anchors = Object.fromEntries(Object.entries(points).map(([type, point]) => [type, project(point)]));
+
+    function hitDirections(x, y, radius, clampToEdge = false) {
+      const ray = forward.map((axis, i) =>
+        axis + ((x - width / 2) * right[i] - (y - height / 2) * up[i]) / focalLength);
+      const lengthSquared = dot(ray, ray);
+      const along = dot(eye, ray);
+      const discriminant = along * along - lengthSquared * (dot(eye, eye) - radius ** 2);
+      if (discriminant < 0 && !clampToEdge) return [];
+      const root = Math.sqrt(Math.max(0, discriminant));
+      return [-1, 1].flatMap(side => {
+        const t = (-along + side * root) / lengthSquared;
+        if (t <= 0.1) return [];
+        const point = eye.map((value, i) => value + t * ray[i]);
+        const length = Math.hypot(...point);
+        return [{ side, direction: point.map(value => value / length) }];
+      });
+    }
+
+    function planetDrag(x, y, tool) {
+      if (!showPlanet) return null;
+      const distance = direction => Math.acos(clamp(dot(direction, planet.axis), -1, 1)) / DEG;
+      // Test the projected rim in pixels so small planets are also easy to resize.
+      if (tool === "scale" && !Array.from({ length: SkyPlanet.slices }, (_, slice) =>
+        project(SkyRange.point(planet, TAU * slice / SkyPlanet.slices, planet.outer, SkyPlanet.radius)))
+        .some(point => point && Math.hypot(x - point[0], y - point[1]) <= 7)) return null;
+      const hits = hitDirections(x, y, SkyPlanet.radius, tool === "scale");
+      const hit = tool === "move" ? hits.find(({ direction }) => SkyRange.contains(planet, direction))
+        : hits.sort((a, b) => Math.abs(distance(a.direction) - settings.planetRange.outer)
+          - Math.abs(distance(b.direction) - settings.planetRange.outer))[0];
+      if (!hit) return null;
+      const start = SkyRange.angles(hit.direction, settings.planetRange.yaw);
+      return (nextX, nextY) => {
+        const next = hitDirections(nextX, nextY, SkyPlanet.radius, true).find(candidate => candidate.side === hit.side);
+        if (!next) return null;
+        if (tool === "scale") return { outer: settings.planetRange.outer + distance(next.direction) - distance(hit.direction) };
+        const current = SkyRange.angles(next.direction, start.yaw);
+        return { yaw: SkyRange.wrap(settings.planetRange.yaw + current.yaw - start.yaw + 180, 360) - 180,
+          pitch: settings.planetRange.pitch + current.pitch - start.pitch };
+      };
+    }
 
     function pick(x, y) {
       // Match the visible frustum before testing the procedural layers behind it.
@@ -348,22 +410,11 @@
         if (Math.hypot(a[0] + t * dx - x, a[1] + t * dy - y) <= 5) return "camera";
       }
 
-      const ray = forward.map((axis, i) =>
-        axis + ((x - width / 2) * right[i] - (y - height / 2) * up[i]) / focalLength);
-      const lengthSquared = dot(ray, ray);
-      const along = dot(eye, ray);
-      const discriminant = along * along - lengthSquared * (dot(eye, eye) - SKY_RADIUS ** 2);
-      const hits = discriminant >= 0
-        ? [-1, 1].map(sign => (-along + sign * Math.sqrt(discriminant)) / lengthSquared).filter(t => t > 0.1)
-        : [];
-      if (settings.aurora && settings.opacity > 0 && hits.some(t => {
-        const [px, py, pz] = eye.map((value, i) => value + t * ray[i]);
-        const elevation = Math.asin(clamp(py / SKY_RADIUS, -1, 1));
-        const period = TAU / settings.auroraCount;
-        const offset = Math.atan2(px, -pz) - azimuth;
-        const fromCenter = offset - Math.round(offset / period) * period;
-        return elevation >= bottom && elevation <= top && Math.abs(fromCenter) <= halfSpan;
-      })) return "aurora";
+      if (showPlanet && hitDirections(x, y, SkyPlanet.radius).some(({ direction }) => SkyRange.contains(planet, direction)))
+        return "planet";
+      const hits = hitDirections(x, y, SKY_RADIUS);
+      if (settings.aurora && settings.opacity > 0 &&
+          hits.some(({ direction }) => auroraAreas.some(area => SkyRange.contains(area, direction)))) return "aurora";
       if (settings.stars && settings.brightness > 0 && stars.some(({ center }) => {
         const point = project(center);
         return point && Math.hypot(x - point[0], y - point[1]) <= 3;
@@ -371,7 +422,7 @@
       return showSkybox && hits.length ? "sky" : null;
     }
 
-    return { anchors, pick };
+    return { anchors, pick, planetDrag };
   }
 
   function createRenderer(canvas) {
@@ -431,6 +482,18 @@
         ${SkyAurora.fragment()}
         void main() { fragColor = vec4(aurora(vDirection), 0.0); }`);
     const aurora = SkyAurora.bind(gl, curtain.program);
+    const globe = createProgram(`#version 300 es
+        precision highp float;
+        in vec4 vColor;
+        uniform sampler2D uPlanet;
+        out vec4 fragColor;
+        void main() { fragColor = texture(uPlanet, vColor.xy); }`);
+    const planetTexture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, planetTexture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.enableVertexAttribArray(0);
     gl.enableVertexAttribArray(1);
     gl.enable(gl.BLEND);
@@ -451,7 +514,7 @@
     const hillMesh = terrain();
     const gridMesh = floorGrid();
     const wireMesh = skyWireframe();
-    const boundsMesh = new Mesh(4 * (48 * 2 + 20 * 3) * 2);
+    const boundsMesh = new Mesh(4 * (96 * 2 + 24 * 2) * 2);
     const frustumMesh = new Mesh(34);
     const hillBuffer = gl.createBuffer();
     const gridBuffer = gl.createBuffer();
@@ -460,12 +523,16 @@
     const frustumBuffer = gl.createBuffer();
     const skyBuffer = gl.createBuffer();
     const starBuffer = gl.createBuffer();
+    const planetBuffer = gl.createBuffer();
     const starMesh = new Mesh(ranges.count[1] * 12);
     upload(hillMesh, hillBuffer, gl.STATIC_DRAW);
     upload(gridMesh, gridBuffer, gl.STATIC_DRAW);
     upload(wireMesh, wireBuffer, gl.STATIC_DRAW);
     let skyMesh;
     let stars;
+    let globeMesh;
+    let globeRange;
+    let globeImage;
     let skyKey;
     let starsKey;
     let lastSettings;
@@ -476,7 +543,7 @@
     let frustumView;
     let frustumAspect;
 
-    return (settings, view, time, { playerView, playerAspect, showTerrain, showSkybox, showBounds, layer }) => {
+    return (settings, view, time, { playerView, playerAspect, showTerrain, showSkybox, showBounds, layer, planetImage }) => {
       const ratio = Math.min(window.devicePixelRatio || 1, 2);
       const width = Math.max(1, Math.round(canvas.clientWidth * ratio));
       const height = Math.max(1, Math.round(canvas.clientHeight * ratio));
@@ -505,7 +572,7 @@
         skyMesh = sky(settings);
         upload(skyMesh, skyBuffer, gl.STATIC_DRAW);
       }
-      const starOptions = [settings.count, settings.seed, settings.size].join("/");
+      const starOptions = JSON.stringify([settings.count, settings.seed, settings.size, settings.starRange]);
       if (starsKey !== starOptions) {
         starsKey = starOptions;
         stars = starField(settings);
@@ -539,6 +606,22 @@
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         gl.useProgram(flat.program);
       }
+      const showPlanet = Boolean(settings.planet && planetImage);
+      if (showPlanet) {
+        if (globeRange !== settings.planetRange) {
+          globeRange = settings.planetRange;
+          globeMesh = planetMesh(globeRange);
+          upload(globeMesh, planetBuffer, gl.STATIC_DRAW);
+        }
+        gl.bindTexture(gl.TEXTURE_2D, planetTexture);
+        if (globeImage !== planetImage) {
+          globeImage = planetImage;
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, planetImage);
+        }
+        use(globe);
+        draw(globeMesh, planetBuffer);
+        gl.useProgram(flat.program);
+      }
       if (!inScene) {
         if (showTerrain) draw(hillMesh, hillBuffer);
         return null;
@@ -564,10 +647,11 @@
       }
       draw(frustumMesh, frustumBuffer, gl.LINES);
 
-      return sceneFrame(settings, view, aspect, canvas.clientHeight, stars, frustumMesh, showSkybox);
+      return sceneFrame(settings, view, aspect, canvas.clientHeight, stars, frustumMesh, showSkybox, showPlanet);
     };
   }
 
   globalThis.SkyScene = Object.freeze({ defaults, presets, ranges, maxStops: MAX_STOPS,
-    radius: SKY_RADIUS, normalize, clamp, createRenderer, cameraAxes, frameSceneView, orbitAroundPlayer, gradientColor, gradientCss });
+    radius: SKY_RADIUS, normalize, clamp, createRenderer, cameraAxes, frameSceneView, orbitAroundPlayer, gradientColor, gradientCss,
+    auroraFacing });
 })();

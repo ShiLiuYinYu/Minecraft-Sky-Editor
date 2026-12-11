@@ -1,7 +1,6 @@
 (() => {
   "use strict";
 
-  const DEG = Math.PI / 180;
   const MAX_STOPS = 6;
   const curtainBottom = -0.88;
   const curtainTop = 2.03;
@@ -11,6 +10,7 @@
   const layerScale = 0.73;
   const parameters = {
     Orientation: "vec4",
+    RangeAxis: "vec3", RangeNorth: "vec3", RangeEast: "vec3",
     Texture: "vec4",
     Light: "vec3",
     Layers: "vec2",
@@ -22,8 +22,10 @@
       ...[1, 3, 5].map(offset => parseInt(color.slice(offset, offset + 2), 16) / 255), at / 100
     ]);
     while (gradient.length < MAX_STOPS) gradient.push(gradient.at(-1));
+    const { axis, north, east, start, sweep, inner, outer } = SkyRange.region(settings.auroraRange);
     return {
-      Orientation: [settings.azimuth * DEG, settings.span * DEG / 2, settings.altitude * DEG, settings.height * DEG],
+      Orientation: [start + sweep / 2, sweep / 2, inner, outer],
+      RangeAxis: axis, RangeNorth: north, RangeEast: east,
       Texture: [settings.wave, settings.streakDensity, settings.gapDensity, settings.gapDepth],
       Light: [settings.opacity, settings.lowerSoftness, settings.upperSoftness],
       Layers: [settings.auroraCount, settings.ribbons],
@@ -31,20 +33,35 @@
     };
   }
 
-  function bounds(settings) {
-    const offsets = Array.from({ length: settings.ribbons }, (_, index) =>
+  function curtainLimits(ribbons) {
+    const offsets = Array.from({ length: ribbons }, (_, index) =>
       layerBase + Math.min(index, 1) * layerRise - Math.max(0, index - 1) * layerFall);
-    const elevation = amount => Math.max(-90, Math.min(90, settings.altitude + settings.height * amount)) * DEG;
+    return [Math.min(...offsets) + layerScale * curtainBottom, Math.max(...offsets) + layerScale * curtainTop];
+  }
+
+  function legacyRange(settings) {
+    const oldAngle = (key, fallback, min, max) => Number.isFinite(settings[key])
+      ? SkyRange.clamp(Math.round(settings[key]), min, max) : fallback;
+    const center = oldAngle("azimuth", 0, -180, 180);
+    const sweep = oldAngle("span", 144, 25, 300);
+    const altitude = oldAngle("altitude", 10, -6, 50);
+    const height = oldAngle("height", 30, 4, 45);
+    const [low, high] = curtainLimits(settings.ribbons);
     return {
-      halfSpan: settings.span * DEG / 2,
-      bottom: elevation(Math.min(...offsets) + layerScale * curtainBottom),
-      top: elevation(Math.max(...offsets) + layerScale * curtainTop)
+      ...SkyRange.sphere, start: SkyRange.wrap(center - sweep / 2 + 180, 360) - 180, sweep,
+      inner: SkyRange.clamp(90 - altitude - height * high, 0, 180),
+      outer: SkyRange.clamp(90 - altitude - height * low, 0, 180)
     };
+  }
+
+  function regions(settings) {
+    return Array.from({ length: settings.auroraCount }, (_, index) =>
+      SkyRange.region(settings.auroraRange, 360 * index / settings.auroraCount));
   }
 
   function fragment(settings) {
     let declarations = `uniform vec4 Orientation, Texture;
-uniform vec3 Light;
+uniform vec3 Light, RangeAxis, RangeNorth, RangeEast;
 uniform vec2 Layers;
 uniform vec4 Gradient[${MAX_STOPS}];`;
     if (settings) {
@@ -109,8 +126,8 @@ vec3 colorAtHeight(float height) {
     return Gradient[${MAX_STOPS - 1}].rgb;
 }
 
-vec3 curtain(vec2 p, vec2 seed, float jitter) {
-    float taper = 1.0 - smoothstep(0.69, 1.0, abs(p.x));
+vec3 curtain(vec2 p, vec2 seed, float jitter, bool closed) {
+    float taper = closed ? 1.0 : 1.0 - smoothstep(0.69, 1.0, abs(p.x));
     if (taper <= 0.0 || p.y < -0.92 || p.y > ${curtainTop}) return vec3(0.0);
 
     float flow = AuroraTime * 0.074;
@@ -162,12 +179,23 @@ vec3 curtain(vec2 p, vec2 seed, float jitter) {
 
 vec3 aurora(vec3 direction) {
     vec3 ray = normalize(direction);
-    float azimuth = atan(ray.x, -ray.z);
-    float elevation = asin(clamp(ray.y, -1.0, 1.0));
+    float axial = clamp(dot(ray, RangeAxis), -1.0, 1.0);
+    if (abs(axial) >= 1.0) return vec3(0.0);
+    float distanceFromAxis = acos(axial);
+    if (Orientation.w <= Orientation.z || distanceFromAxis < Orientation.z || distanceFromAxis > Orientation.w)
+        return vec3(0.0);
+    float azimuth = atan(dot(ray, RangeEast), dot(ray, RangeNorth));
     float groupWidth = TAU / Layers.x;
     float relative = azimuth - Orientation.x;
     int groups = int(Layers.x);
     int layerCount = int(Layers.y);
+    float last = Layers.y - 1.0;
+    float firstOffset = ${layerBase};
+    float lastOffset = firstOffset + min(last, 1.0) * ${layerRise.toFixed(2)} - max(0.0, last - 1.0) * ${layerFall};
+    float lower = min(firstOffset, lastOffset) + ${layerScale} * ${curtainBottom};
+    float upper = firstOffset + min(last, 1.0) * ${layerRise.toFixed(2)} + ${layerScale} * ${curtainTop};
+    float height = mix(lower, upper, (Orientation.w - distanceFromAxis) / (Orientation.w - Orientation.z));
+    bool closed = Orientation.y >= TAU * 0.5;
     uvec2 pixel = uvec2(gl_FragCoord.xy);
     uint hash = (pixel.x * 0x9e3779b1u) ^ (pixel.y * 0x85ebca77u);
     hash = (hash ^ (hash >> 16u)) * 0x7feb352du;
@@ -177,17 +205,21 @@ vec3 aurora(vec3 direction) {
         float offset = relative - float(group) * groupWidth;
         offset = mod(offset + TAU * 0.5, TAU) - TAU * 0.5;
         float x = offset / Orientation.y;
-        if (abs(x) >= 1.0) continue;
+        if (!closed && abs(x) >= 1.0) continue;
         for (int layer = 0; layer < layerCount; layer++) {
             float index = float(layer);
-            float y = (elevation - Orientation.z) / Orientation.w;
-            y = (y - ${layerBase} - min(index, 1.0) * ${layerRise.toFixed(2)} + max(0.0, index - 1.0) * ${layerFall}) / ${layerScale};
+            float y = (height - ${layerBase} - min(index, 1.0) * ${layerRise.toFixed(2)} + max(0.0, index - 1.0) * ${layerFall}) / ${layerScale};
             vec2 seed = vec2(2.18, 4.27) + float(group) * vec2(4.77, 3.67) + index * vec2(3.23, 2.13);
             float strength = layer == 0 ? 1.0 : 0.41 / sqrt(index);
-            light += curtain(vec2(x, y), seed, jitter) * strength;
+            vec3 sampleLight = curtain(vec2(x, y), seed, jitter, closed);
+            if (closed && x < -0.8) {
+                vec3 acrossSeam = curtain(vec2(x + 2.0, y), seed, jitter, true);
+                sampleLight = mix(acrossSeam, sampleLight, smoothstep(-1.0, -0.8, x));
+            }
+            light += sampleLight * strength;
         }
     }
-    float poleFade = 1.0 - smoothstep(0.995, 1.0, abs(ray.y));
+    float poleFade = 1.0 - smoothstep(0.995, 1.0, abs(axial));
     return (1.0 - exp(-light)) * (Light.x * poleFade);
 }
 `;
@@ -201,6 +233,9 @@ vec3 aurora(vec3 direction) {
       settings(settings) {
         const config = values(settings);
         gl.uniform4fv(locations.Orientation, config.Orientation);
+        gl.uniform3fv(locations.RangeAxis, config.RangeAxis);
+        gl.uniform3fv(locations.RangeNorth, config.RangeNorth);
+        gl.uniform3fv(locations.RangeEast, config.RangeEast);
         gl.uniform4fv(locations.Texture, config.Texture);
         gl.uniform3fv(locations.Light, config.Light);
         gl.uniform2fv(locations.Layers, config.Layers);
@@ -212,5 +247,5 @@ vec3 aurora(vec3 direction) {
     };
   }
 
-  globalThis.SkyAurora = Object.freeze({ fragment, bind, bounds, maxStops: MAX_STOPS });
+  globalThis.SkyAurora = Object.freeze({ fragment, bind, legacyRange, regions, maxStops: MAX_STOPS });
 })();

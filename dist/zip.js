@@ -26,10 +26,10 @@
     let offset = 0;
     let centralSize = 0;
 
-    // The small text files use ZIP's STORE method, so export works from a local HTML file.
+    // STORE preserves text and binary resources without a compression dependency.
     for (const [path, source] of entries) {
       const name = encoder.encode(projectName + "/" + path);
-      const data = encoder.encode(source);
+      const data = typeof source === "string" ? encoder.encode(source) : source;
       const crc = crc32(data);
 
       const file = new DataView(new ArrayBuffer(30));

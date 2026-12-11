@@ -9,7 +9,7 @@
     + "else enum extends final finally float for goto if implements import instanceof int interface long native new "
     + "package private protected public return short static strictfp super switch synchronized this throw throws transient "
     + "try void volatile while true false null var yield record sealed permits").split(" "));
-  const typeNames = new Set(("AuroraLayer SkyGradientLayer StarfieldLayer SkyLayer SkyMesh SkyWorkshopMod "
+  const typeNames = new Set(("AuroraLayer PlanetLayer SkyGradientLayer StarfieldLayer SkyLayer SkyMesh SkyWorkshopMod "
     + "BufferBuilder BufferUploader DefaultVertexFormat PoseStack Tesselator VertexFormat GlStateManager "
     + "RenderSystem Camera ClientLevel DimensionSpecialEffects GameRenderer ShaderInstance Matrix4f ResourceLocation "
     + "FogType LivingEntity MobEffects Dist RegisterDimensionSpecialEffectsEvent SubscribeEvent Mod Runnable Math "
@@ -36,7 +36,7 @@
     return errors;
   }
 
-  function scene(packageName, className, modId, effectsId) {
+  function scene(packageName, className, modId, effectsId, hasPlanet) {
     return `package ${packageName};
 
 import com.mojang.blaze3d.systems.RenderSystem;
@@ -69,7 +69,7 @@ public final class ${className} extends DimensionSpecialEffects.OverworldEffects
     private final List<SkyLayer> layers = List.of(
             new SkyGradientLayer(),
             new StarfieldLayer(),
-            new AuroraLayer()
+            new AuroraLayer()${hasPlanet ? ",\n            new PlanetLayer()" : ""}
     );
 
     private ${className}() {}
@@ -167,7 +167,7 @@ void main() {
     };
   }
 
-  function modFiles(packageName, modId, projectName, effectsId) {
+  function modFiles(packageName, modId, projectName, effectsId, hasPlanet) {
     return {
       "README.md": `# ${projectName}
 
@@ -181,9 +181,9 @@ void main() {
 /execute in ${effectsId} run tp @s 0 150 0
 \`\`\`
 
-场景类中的 layers 列表决定绘制顺序。天空渐变、星空和极光各有一个 Java 文件。极光的着色器位于 \`src/main/resources/assets/${modId}/shaders/core/\`。
+场景类中的 layers 列表决定绘制顺序。天空渐变、星空和极光各有一个 Java 文件。极光的着色器位于 \`src/main/resources/assets/${modId}/shaders/core/\`。${hasPlanet ? "行星图层使用 textures/sky_workshop/ 下的 PNG 贴图。" : ""}
 
-接入已有模组时，合并各效果、场景类和着色器资源，并让导出时的 Mod ID 与实际模组一致。将目标维度类型 JSON 的 effects 字段设为 \`${effectsId}\`。
+接入已有模组时，合并各效果、场景类和 assets 下的资源，并让导出时的 Mod ID 与实际模组一致。将目标维度类型 JSON 的 effects 字段设为 \`${effectsId}\`。
 `,
       "settings.gradle": `pluginManagement {
     repositories {
@@ -272,8 +272,9 @@ side = "BOTH"
     const shaderPath = "sky_workshop/" + effectsPath;
     const shaderName = modId + ":" + shaderPath;
     const shaders = resources + "assets/" + modId + "/shaders/core/" + shaderPath;
+    const hasPlanet = Boolean(v.planet && v.planetTexture);
     const files = {
-      [java + className + ".java"]: scene(packageName, className, modId, effectsId),
+      [java + className + ".java"]: scene(packageName, className, modId, effectsId, hasPlanet),
       [java + "SkyGradientLayer.java"]: ForgeSkyLayers.gradient(packageName, v),
       [java + "StarfieldLayer.java"]: ForgeSkyLayers.stars(packageName, v),
       [java + "AuroraLayer.java"]: ForgeSkyLayers.aurora(packageName, v, shaderName),
@@ -286,7 +287,7 @@ import net.minecraftforge.fml.common.Mod;
 @Mod("${modId}")
 public final class SkyWorkshopMod {}
 `,
-      ...modFiles(packageName, modId, projectName, effectsId),
+      ...modFiles(packageName, modId, projectName, effectsId, hasPlanet),
       [data + "dimension_type/" + effectsPath + ".json"]: json({
         effects: effectsId, natural: true, coordinate_scale: 1, ultrawarm: false,
         has_skylight: true, has_ceiling: false, ambient_light: 0, min_y: -64, height: 384,
@@ -305,6 +306,11 @@ public final class SkyWorkshopMod {}
     };
     for (const [extension, source] of Object.entries(auroraShaders(v, shaderName))) {
       files[shaders + "." + extension] = source;
+    }
+    if (hasPlanet) {
+      const texture = "textures/" + shaderPath + "/planet.png";
+      files[java + "PlanetLayer.java"] = ForgeSkyLayers.planet(packageName, v, modId + ":" + texture);
+      files[resources + "assets/" + modId + "/" + texture] = SkyPlanet.pngBytes(v.planetTexture);
     }
     return { projectName, effectsId, files };
   }

@@ -2,6 +2,12 @@
   "use strict";
 
   const hex = value => "0x" + value.slice(1).toUpperCase();
+  const point = coordinates => "new Point(" + coordinates.join(", ") + ")";
+
+  function region(range) {
+    const { axis, north, east, start, sweep, inner, outer } = SkyRange.region(range);
+    return "new Region(" + [point(axis), point(north), point(east), start, sweep, inner, outer].join(", ") + ")";
+  }
 
   function gradient(packageName, values) {
     return `package ${packageName};
@@ -58,6 +64,7 @@ import org.joml.Matrix4f;
 
 import ${packageName}.SkyMesh.Color;
 import ${packageName}.SkyMesh.Point;
+import ${packageName}.SkyMesh.Region;
 
 final class StarfieldLayer implements SkyLayer {
     private static final boolean ENABLED = ${values.stars};
@@ -67,22 +74,32 @@ final class StarfieldLayer implements SkyLayer {
     private static final double SIZE = ${values.size};
     private static final double TWINKLE = ${values.twinkle};
     private static final int SEED = ${values.seed};
+    private static final Region RANGE = ${region(values.starRange)};
 
-    private final Star[] stars = ENABLED && BRIGHTNESS > 0 ? buildStars() : new Star[0];
+    private final Star[] stars = ENABLED && BRIGHTNESS > 0 && RANGE.inner() < RANGE.outer() ? buildStars() : new Star[0];
 
     private static Star[] buildStars() {
         Star[] field = new Star[COUNT];
         RandomSequence random = new RandomSequence(SEED);
         for (int index = 0; index < field.length; index++) {
-            double angle = SkyMesh.TAU * random.next();
-            double elevation = Math.asin(-0.10 + 1.10 * random.next());
+            double along = random.next();
+            double angle = RANGE.start() + along * RANGE.sweep();
+            double near = Math.cos(RANGE.inner());
+            double far = Math.cos(RANGE.outer());
+            double distance = Math.acos(Math.max(-1, Math.min(1, far + (near - far) * random.next())));
             double scale = 0.38 + 1.5 * Math.pow(random.next(), 3);
             double energy = 0.28 + 0.72 * Math.pow(random.next(), 1.6);
             double phase = SkyMesh.TAU * random.next();
-            double extent = 94 * Math.toRadians(SIZE) * scale;
-            Point center = SkyMesh.point(angle, elevation, 94);
-            Point east = new Point(Math.cos(angle) * extent, 0, Math.sin(angle) * extent);
-            Point up = SkyMesh.point(angle, elevation + Math.PI / 2, extent);
+            double margin = Math.min(RANGE.inner() > 0 ? distance - RANGE.inner() : Math.PI,
+                    RANGE.outer() < Math.PI ? RANGE.outer() - distance : Math.PI);
+            if (RANGE.sweep() < SkyMesh.TAU) {
+                double bearingMargin = Math.min(Math.min(along, 1 - along) * RANGE.sweep(), Math.PI / 2);
+                margin = Math.min(margin, Math.asin(Math.sin(distance) * Math.sin(bearingMargin)));
+            }
+            double extent = 94 * Math.min(Math.toRadians(SIZE) * scale, Math.max(0, margin));
+            Point center = RANGE.at(angle, distance, 94);
+            Point east = RANGE.east().scale(Math.cos(angle)).offset(RANGE.north(), -Math.sin(angle)).scale(extent);
+            Point up = RANGE.axis().scale(Math.sin(distance)).offset(RANGE.radial(angle), -Math.cos(distance)).scale(extent);
             Point[] rim = {center.offset(up, 1), center.offset(east, 1),
                     center.offset(up, -1), center.offset(east, -1)};
             field[index] = new Star(center, rim, energy, phase);
@@ -192,6 +209,78 @@ final class AuroraLayer implements SkyLayer {
 `;
   }
 
+  function planet(packageName, values, textureId) {
+    return `package ${packageName};
+
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.BufferBuilder;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import com.mojang.blaze3d.vertex.VertexFormat;
+import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.resources.ResourceLocation;
+import org.joml.Matrix4f;
+
+import java.util.Objects;
+
+import ${packageName}.SkyMesh.Point;
+import ${packageName}.SkyMesh.Region;
+
+final class PlanetLayer implements SkyLayer {
+    private static final ResourceLocation TEXTURE = Objects.requireNonNull(ResourceLocation.tryParse("${textureId}"));
+    private static final int RINGS = ${SkyPlanet.rings};
+    private static final int SLICES = ${SkyPlanet.slices};
+    private static final Region RANGE = ${region(values.planetRange)};
+    private final Vertex[][] disk = new Vertex[RINGS + 1][SLICES + 1];
+
+    PlanetLayer() {
+        for (int row = 0; row <= RINGS; row++) {
+            double fraction = (double) row / RINGS;
+            for (int slice = 0; slice <= SLICES; slice++) {
+                double angle = SkyMesh.TAU * slice / SLICES;
+                Point point = RANGE.at(angle, RANGE.outer() * fraction, ${SkyPlanet.radius});
+                disk[row][slice] = new Vertex(point, (float) (0.5 + Math.sin(angle) * fraction * 0.5),
+                        (float) (0.5 + Math.cos(angle) * fraction * 0.5));
+            }
+        }
+    }
+
+    @Override
+    public void render(BufferBuilder buffer, Matrix4f view, double time) {
+        int previousTexture = RenderSystem.getShaderTexture(0);
+        RenderSystem.setShaderTexture(0, TEXTURE);
+        RenderSystem.setShader(GameRenderer::getPositionTexShader);
+        RenderSystem.defaultBlendFunc();
+        try {
+            buffer.begin(VertexFormat.Mode.TRIANGLES, DefaultVertexFormat.POSITION_TEX);
+            for (int row = 0; row < RINGS; row++) {
+                for (int slice = 0; slice < SLICES; slice++) {
+                    Vertex a = disk[row][slice];
+                    Vertex b = disk[row][slice + 1];
+                    Vertex c = disk[row + 1][slice + 1];
+                    Vertex d = disk[row + 1][slice];
+                    a.emit(buffer, view);
+                    b.emit(buffer, view);
+                    c.emit(buffer, view);
+                    a.emit(buffer, view);
+                    c.emit(buffer, view);
+                    d.emit(buffer, view);
+                }
+            }
+            SkyMesh.draw(buffer);
+        } finally {
+            RenderSystem.setShaderTexture(0, previousTexture);
+        }
+    }
+
+    private record Vertex(Point point, float u, float v) {
+        void emit(BufferBuilder buffer, Matrix4f view) {
+            buffer.vertex(view, (float) point.x(), (float) point.y(), (float) point.z()).uv(u, v).endVertex();
+        }
+    }
+}
+`;
+  }
+
   function mesh(packageName) {
     return `package ${packageName};
 
@@ -247,8 +336,22 @@ final class SkyMesh {
                 .endVertex();
     }
 
+    record Region(Point axis, Point north, Point east, double start, double sweep, double inner, double outer) {
+        Point radial(double angle) {
+            return north.scale(Math.cos(angle)).offset(east, Math.sin(angle));
+        }
+
+        Point at(double angle, double distance, double radius) {
+            return axis.scale(Math.cos(distance)).offset(radial(angle), Math.sin(distance)).scale(radius);
+        }
+    }
+
     record Point(double x, double y, double z) {
-        Point offset(Point delta, int direction) {
+        Point scale(double factor) {
+            return new Point(x * factor, y * factor, z * factor);
+        }
+
+        Point offset(Point delta, double direction) {
             return new Point(x + direction * delta.x, y + direction * delta.y, z + direction * delta.z);
         }
     }
@@ -266,5 +369,5 @@ final class SkyMesh {
 `;
   }
 
-  globalThis.ForgeSkyLayers = Object.freeze({ gradient, stars, aurora, mesh });
+  globalThis.ForgeSkyLayers = Object.freeze({ gradient, stars, aurora, planet, mesh });
 })();

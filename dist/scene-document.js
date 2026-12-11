@@ -3,9 +3,10 @@
 
   const fields = {
     sky: ["zenith", "horizon", "nadir"],
-    stars: ["stars", "starColor", "count", "brightness", "size", "twinkle", "seed"],
+    stars: ["stars", "starColor", "count", "brightness", "size", "twinkle", "seed", "starRange"],
     aurora: ["aurora", "gradient", "auroraCount", "lowerSoftness", "upperSoftness", "streakDensity",
-      "gapDensity", "gapDepth", "opacity", "ribbons", "azimuth", "span", "altitude", "height", "wave", "speed"]
+      "gapDensity", "gapDepth", "opacity", "ribbons", "wave", "speed", "auroraRange"],
+    planet: ["planet", "planetTexture", "planetRange"]
   };
   const cameraDefaults = { yaw: 0, pitch: 17, fov: 52 };
   const cameraRanges = { yaw: [0, 359, 1], pitch: [-89, 89, 1], fov: [24, 95, 0.5] };
@@ -40,7 +41,8 @@
       ...legacySettings,
       ...savedObjects.get("sky-1")?.properties,
       ...savedObjects.get("stars-1")?.properties,
-      ...savedObjects.get("aurora-1")?.properties
+      ...savedObjects.get("aurora-1")?.properties,
+      ...savedObjects.get("planet-1")?.properties
     });
     const layer = (id, type, name) => ({ id, type, name, properties: propertiesFor(type, rendered) });
     return {
@@ -51,11 +53,12 @@
             id: "rendering", type: "group", name: "渲染对象", children: [
               layer("sky-1", "sky", "天空罩"),
               layer("stars-1", "stars", "星空"),
-              layer("aurora-1", "aurora", "极光")
+              layer("aurora-1", "aurora", "极光"),
+              layer("planet-1", "planet", "行星")
             ]
           },
           { id: "camera-1", type: "camera", name: "玩家镜头",
-            properties: normalizeCamera(savedObjects.get("camera-1")?.properties, rendered.azimuth) }
+            properties: normalizeCamera(savedObjects.get("camera-1")?.properties, SkyScene.auroraFacing(rendered)) }
         ]
       }
     };
