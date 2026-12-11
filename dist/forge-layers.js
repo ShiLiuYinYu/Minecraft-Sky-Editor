@@ -142,7 +142,7 @@ final class StarfieldLayer implements SkyLayer {
 `;
   }
 
-  function aurora(packageName, values, shaderName) {
+  function aurora(packageName) {
     return `package ${packageName};
 
 import com.mojang.blaze3d.platform.GlStateManager;
@@ -161,14 +161,20 @@ import java.util.Objects;
 import ${packageName}.SkyMesh.Point;
 
 final class AuroraLayer implements SkyLayer {
-    private static final boolean ENABLED = ${values.aurora && values.opacity > 0};
-    private static final double SPEED = ${values.speed};
-    private static final ResourceLocation SHADER_ID = Objects.requireNonNull(ResourceLocation.tryParse("${shaderName}"));
-    private static ShaderInstance shader;
+    private final ResourceLocation shaderId;
+    private final boolean enabled;
+    private final double speed;
+    private ShaderInstance shader;
 
-    static void registerShader(RegisterShadersEvent event) throws IOException {
-        if (ENABLED) {
-            event.registerShader(new ShaderInstance(event.getResourceProvider(), SHADER_ID, DefaultVertexFormat.POSITION),
+    AuroraLayer(String shaderId, boolean enabled, double speed) {
+        this.shaderId = Objects.requireNonNull(ResourceLocation.tryParse(shaderId));
+        this.enabled = enabled;
+        this.speed = speed;
+    }
+
+    void registerShader(RegisterShadersEvent event) throws IOException {
+        if (enabled) {
+            event.registerShader(new ShaderInstance(event.getResourceProvider(), shaderId, DefaultVertexFormat.POSITION),
                     loaded -> shader = loaded);
         }
     }
@@ -179,7 +185,7 @@ final class AuroraLayer implements SkyLayer {
         if (activeShader == null) return;
 
         activeShader.safeGetUniform("AuroraView").set(view);
-        activeShader.safeGetUniform("AuroraTime").set((float) (time * SPEED));
+        activeShader.safeGetUniform("AuroraTime").set((float) (time * speed));
         RenderSystem.setShader(() -> activeShader);
         RenderSystem.blendFuncSeparate(GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ONE,
                 GlStateManager.SourceFactor.ZERO, GlStateManager.DestFactor.ONE);
@@ -209,7 +215,7 @@ final class AuroraLayer implements SkyLayer {
 `;
   }
 
-  function planet(packageName, values, textureId) {
+  function planet(packageName) {
     return `package ${packageName};
 
 import com.mojang.blaze3d.systems.RenderSystem;
@@ -226,18 +232,18 @@ import ${packageName}.SkyMesh.Point;
 import ${packageName}.SkyMesh.Region;
 
 final class PlanetLayer implements SkyLayer {
-    private static final ResourceLocation TEXTURE = Objects.requireNonNull(ResourceLocation.tryParse("${textureId}"));
     private static final int RINGS = ${SkyPlanet.rings};
     private static final int SLICES = ${SkyPlanet.slices};
-    private static final Region RANGE = ${region(values.planetRange)};
+    private final ResourceLocation texture;
     private final Vertex[][] disk = new Vertex[RINGS + 1][SLICES + 1];
 
-    PlanetLayer() {
+    PlanetLayer(String textureId, Region range) {
+        texture = Objects.requireNonNull(ResourceLocation.tryParse(textureId));
         for (int row = 0; row <= RINGS; row++) {
             double fraction = (double) row / RINGS;
             for (int slice = 0; slice <= SLICES; slice++) {
                 double angle = SkyMesh.TAU * slice / SLICES;
-                Point point = RANGE.at(angle, RANGE.outer() * fraction, ${SkyPlanet.radius});
+                Point point = range.at(angle, range.outer() * fraction, ${SkyPlanet.radius});
                 disk[row][slice] = new Vertex(point, (float) (0.5 + Math.sin(angle) * fraction * 0.5),
                         (float) (0.5 + Math.cos(angle) * fraction * 0.5));
             }
@@ -247,7 +253,7 @@ final class PlanetLayer implements SkyLayer {
     @Override
     public void render(BufferBuilder buffer, Matrix4f view, double time) {
         int previousTexture = RenderSystem.getShaderTexture(0);
-        RenderSystem.setShaderTexture(0, TEXTURE);
+        RenderSystem.setShaderTexture(0, texture);
         RenderSystem.setShader(GameRenderer::getPositionTexShader);
         RenderSystem.defaultBlendFunc();
         try {
@@ -369,5 +375,5 @@ final class SkyMesh {
 `;
   }
 
-  globalThis.ForgeSkyLayers = Object.freeze({ gradient, stars, aurora, planet, mesh });
+  globalThis.ForgeSkyLayers = Object.freeze({ gradient, stars, aurora, planet, mesh, region });
 })();

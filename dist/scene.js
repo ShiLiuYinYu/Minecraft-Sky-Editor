@@ -82,6 +82,7 @@
   const SKY_BANDS = 24;
   const SKY_SLICES = 64;
   const SKY_RADIUS = 96;
+  const PIXEL_ART_MAX_SIZE = 64;
   const mix = (a, b, t) => a + (b - a) * t;
   const rgb = hex => [1, 3, 5].map(offset => parseInt(hex.slice(offset, offset + 2), 16) / 255);
   const tint = (a, b, t) => a.map((channel, i) => mix(channel, b[i], t));
@@ -330,7 +331,7 @@
     }
   }
 
-  function sceneFrame(settings, view, aspect, height, stars, frustum, showSkybox, showPlanet) {
+  function sceneFrame(layers, view, aspect, height, stars, frustum, showSkybox, planetImages) {
     const { right, up, forward } = cameraAxes(view);
     const eye = view.position;
     const width = height * aspect;
@@ -342,20 +343,24 @@
       return [width / 2 + dot(offset, right) * focalLength / depth,
         height / 2 - dot(offset, up) * focalLength / depth];
     };
-    const auroraAreas = SkyAurora.regions(settings);
-    const aurora = auroraAreas[0];
-    const starArea = SkyRange.region(settings.starRange);
-    const planet = SkyRange.region(settings.planetRange);
     const areaCenter = (area, fraction) => SkyRange.point(area, area.start + area.sweep * fraction,
       (area.inner + area.outer) / 2, SKY_RADIUS - 0.5);
-    const points = {
-      aurora: areaCenter(aurora, 0.5),
-      stars: areaCenter(starArea, starArea.sweep === TAU ? 0.82 : 0.5),
-      planet: planet.axis.map(value => value * SkyPlanet.radius),
-      sky: position(-30 * DEG, -39 * DEG, SKY_RADIUS),
-      camera: [0, 0, 0]
-    };
-    const anchors = Object.fromEntries(Object.entries(points).map(([type, point]) => [type, project(point)]));
+    const anchors = new Map([["camera-1", project([0, 0, 0])]]);
+    const areas = new Map();
+    for (const { id, type, properties } of layers) {
+      if (type === "aurora") {
+        const regions = SkyAurora.regions(properties);
+        areas.set(id, regions);
+        anchors.set(id, project(areaCenter(regions[0], 0.5)));
+      } else if (type === "planet") {
+        const area = SkyRange.region(properties.planetRange);
+        areas.set(id, [area]);
+        anchors.set(id, project(area.axis.map(value => value * SkyPlanet.radius)));
+      } else if (type === "stars") {
+        const area = SkyRange.region(properties.starRange);
+        anchors.set(id, project(areaCenter(area, area.sweep === TAU ? 0.82 : 0.5)));
+      }
+    }
 
     function hitDirections(x, y, radius, clampToEdge = false) {
       const ray = forward.map((axis, i) =>
@@ -374,8 +379,11 @@
       });
     }
 
-    function planetDrag(x, y, tool) {
-      if (!showPlanet) return null;
+    function planetDrag(id, x, y, tool) {
+      const properties = layers.find(layer => layer.id === id)?.properties;
+      if (!properties?.planet || !planetImages.get(id)) return null;
+      const range = properties.planetRange;
+      const [planet] = areas.get(id);
       const distance = direction => Math.acos(clamp(dot(direction, planet.axis), -1, 1)) / DEG;
       // Test the projected rim in pixels so small planets are also easy to resize.
       if (tool === "scale" && !Array.from({ length: SkyPlanet.slices }, (_, slice) =>
@@ -383,17 +391,17 @@
         .some(point => point && Math.hypot(x - point[0], y - point[1]) <= 7)) return null;
       const hits = hitDirections(x, y, SkyPlanet.radius, tool === "scale");
       const hit = tool === "move" ? hits.find(({ direction }) => SkyRange.contains(planet, direction))
-        : hits.sort((a, b) => Math.abs(distance(a.direction) - settings.planetRange.outer)
-          - Math.abs(distance(b.direction) - settings.planetRange.outer))[0];
+        : hits.sort((a, b) => Math.abs(distance(a.direction) - range.outer)
+          - Math.abs(distance(b.direction) - range.outer))[0];
       if (!hit) return null;
-      const start = SkyRange.angles(hit.direction, settings.planetRange.yaw);
+      const start = SkyRange.angles(hit.direction, range.yaw);
       return (nextX, nextY) => {
         const next = hitDirections(nextX, nextY, SkyPlanet.radius, true).find(candidate => candidate.side === hit.side);
         if (!next) return null;
-        if (tool === "scale") return { outer: settings.planetRange.outer + distance(next.direction) - distance(hit.direction) };
+        if (tool === "scale") return { outer: range.outer + distance(next.direction) - distance(hit.direction) };
         const current = SkyRange.angles(next.direction, start.yaw);
-        return { yaw: SkyRange.wrap(settings.planetRange.yaw + current.yaw - start.yaw + 180, 360) - 180,
-          pitch: settings.planetRange.pitch + current.pitch - start.pitch };
+        return { yaw: SkyRange.wrap(range.yaw + current.yaw - start.yaw + 180, 360) - 180,
+          pitch: range.pitch + current.pitch - start.pitch };
       };
     }
 
@@ -407,19 +415,24 @@
         const lengthSquared = dx * dx + dy * dy;
         if (!lengthSquared) continue;
         const t = clamp(((x - a[0]) * dx + (y - a[1]) * dy) / lengthSquared, 0, 1);
-        if (Math.hypot(a[0] + t * dx - x, a[1] + t * dy - y) <= 5) return "camera";
+        if (Math.hypot(a[0] + t * dx - x, a[1] + t * dy - y) <= 5) return "camera-1";
       }
 
-      if (showPlanet && hitDirections(x, y, SkyPlanet.radius).some(({ direction }) => SkyRange.contains(planet, direction)))
-        return "planet";
       const hits = hitDirections(x, y, SKY_RADIUS);
-      if (settings.aurora && settings.opacity > 0 &&
-          hits.some(({ direction }) => auroraAreas.some(area => SkyRange.contains(area, direction)))) return "aurora";
-      if (settings.stars && settings.brightness > 0 && stars.some(({ center }) => {
-        const point = project(center);
-        return point && Math.hypot(x - point[0], y - point[1]) <= 3;
-      })) return "stars";
-      return showSkybox && hits.length ? "sky" : null;
+      const globeHits = hitDirections(x, y, SkyPlanet.radius);
+      // Foreground instances take precedence where selectable geometry overlaps.
+      for (let index = layers.length - 1; index >= 0; index--) {
+        const { id, type, properties } = layers[index];
+        if (type === "planet" && properties.planet && planetImages.get(id) &&
+            globeHits.some(({ direction }) => SkyRange.contains(areas.get(id)[0], direction))) return id;
+        if (type === "aurora" && properties.aurora && properties.opacity > 0 &&
+            hits.some(({ direction }) => areas.get(id).some(area => SkyRange.contains(area, direction)))) return id;
+        if (type === "stars" && properties.stars && properties.brightness > 0 && stars.some(({ center }) => {
+          const point = project(center);
+          return point && Math.hypot(x - point[0], y - point[1]) <= 3;
+        })) return id;
+      }
+      return showSkybox && hits.length ? "sky-1" : null;
     }
 
     return { anchors, pick, planetDrag };
@@ -488,12 +501,6 @@
         uniform sampler2D uPlanet;
         out vec4 fragColor;
         void main() { fragColor = texture(uPlanet, vColor.xy); }`);
-    const planetTexture = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, planetTexture);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.enableVertexAttribArray(0);
     gl.enableVertexAttribArray(1);
     gl.enable(gl.BLEND);
@@ -523,27 +530,24 @@
     const frustumBuffer = gl.createBuffer();
     const skyBuffer = gl.createBuffer();
     const starBuffer = gl.createBuffer();
-    const planetBuffer = gl.createBuffer();
+    const planets = new Map();
     const starMesh = new Mesh(ranges.count[1] * 12);
     upload(hillMesh, hillBuffer, gl.STATIC_DRAW);
     upload(gridMesh, gridBuffer, gl.STATIC_DRAW);
     upload(wireMesh, wireBuffer, gl.STATIC_DRAW);
     let skyMesh;
     let stars;
-    let globeMesh;
-    let globeRange;
-    let globeImage;
     let skyKey;
     let starsKey;
-    let lastSettings;
+    let lastStars;
     let lastTime;
     let auroraSettings;
     let boundsSettings;
-    let boundsLayer;
+    let boundsId;
     let frustumView;
     let frustumAspect;
 
-    return (settings, view, time, { playerView, playerAspect, showTerrain, showSkybox, showBounds, layer, planetImage }) => {
+    return (layers, view, time, { playerView, playerAspect, showTerrain, showSkybox, showBounds, selectedId, planetImages }) => {
       const ratio = Math.min(window.devicePixelRatio || 1, 2);
       const width = Math.max(1, Math.round(canvas.clientWidth * ratio));
       const height = Math.max(1, Math.round(canvas.clientHeight * ratio));
@@ -566,62 +570,84 @@
         gl.uniform2f(scale, zoom / aspect, zoom);
       }
 
-      const skyColors = [settings.zenith, settings.horizon, settings.nadir].join("/");
+      const skySettings = layers.find(layer => layer.type === "sky").properties;
+      const skyColors = [skySettings.zenith, skySettings.horizon, skySettings.nadir].join("/");
       if (skyKey !== skyColors) {
         skyKey = skyColors;
-        skyMesh = sky(settings);
+        skyMesh = sky(skySettings);
         upload(skyMesh, skyBuffer, gl.STATIC_DRAW);
       }
-      const starOptions = JSON.stringify([settings.count, settings.seed, settings.size, settings.starRange]);
+      const starSettings = layers.find(layer => layer.type === "stars").properties;
+      const starOptions = JSON.stringify([starSettings.count, starSettings.seed, starSettings.size, starSettings.starRange]);
       if (starsKey !== starOptions) {
         starsKey = starOptions;
-        stars = starField(settings);
+        stars = starField(starSettings);
       }
-      if (lastSettings !== settings || lastTime !== time) {
-        drawStars(starMesh, stars, settings, time);
+      if (lastStars !== starSettings || (lastTime !== time && starSettings.twinkle > 0)) {
+        drawStars(starMesh, stars, starSettings, time);
         upload(starMesh, starBuffer, gl.DYNAMIC_DRAW);
-        lastSettings = settings;
+        lastStars = starSettings;
         lastTime = time;
+      }
+      for (const [id, resource] of planets) {
+        if (planetImages.get(id)) continue;
+        gl.deleteTexture(resource.texture);
+        gl.deleteBuffer(resource.buffer);
+        planets.delete(id);
       }
 
       gl.clearColor(...(inScene ? [0.043, 0.061, 0.082, 1] : [0, 0, 0, 1]));
       gl.clear(gl.COLOR_BUFFER_BIT);
+      for (const { id, type, properties } of layers) {
+        if (type === "sky" && (!inScene || showSkybox)) {
+          use(flat);
+          // Keep the inward-facing surface visible so the scene can be inspected through the near side.
+          if (inScene) gl.enable(gl.CULL_FACE);
+          draw(skyMesh, skyBuffer);
+          if (inScene) gl.disable(gl.CULL_FACE);
+        } else if (type === "stars") {
+          use(flat);
+          draw(starMesh, starBuffer);
+        } else if (type === "aurora" && properties.aurora && properties.opacity > 0) {
+          use(curtain);
+          if (auroraSettings !== properties) {
+            aurora.settings(properties);
+            auroraSettings = properties;
+          }
+          aurora.time(time * properties.speed);
+          gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ZERO, gl.ONE);
+          draw(skyMesh, skyBuffer);
+          gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        } else if (type === "planet" && properties.planet) {
+          const image = planetImages.get(id);
+          if (!image) continue;
+          let resource = planets.get(id);
+          if (!resource) {
+            resource = { texture: gl.createTexture(), buffer: gl.createBuffer() };
+            planets.set(id, resource);
+          }
+          const range = properties.planetRange;
+          if (resource.range !== range) {
+            resource.range = range;
+            resource.mesh = planetMesh(range);
+            upload(resource.mesh, resource.buffer, gl.STATIC_DRAW);
+          }
+          gl.bindTexture(gl.TEXTURE_2D, resource.texture);
+          if (resource.image !== image) {
+            resource.image = image;
+            const side = Math.max(image.naturalWidth, image.naturalHeight);
+            const filter = side <= PIXEL_ART_MAX_SIZE ? gl.NEAREST : gl.LINEAR;
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+          }
+          use(globe);
+          draw(resource.mesh, resource.buffer);
+        }
+      }
       use(flat);
-      if (!inScene || showSkybox) {
-        // Keep the inward-facing surface visible so the scene can be inspected through the near side.
-        if (inScene) gl.enable(gl.CULL_FACE);
-        draw(skyMesh, skyBuffer);
-        if (inScene) gl.disable(gl.CULL_FACE);
-      }
-      draw(starMesh, starBuffer);
-      if (settings.aurora && settings.opacity > 0) {
-        use(curtain);
-        if (auroraSettings !== settings) {
-          aurora.settings(settings);
-          auroraSettings = settings;
-        }
-        aurora.time(time * settings.speed);
-        gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ZERO, gl.ONE);
-        draw(skyMesh, skyBuffer);
-        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-        gl.useProgram(flat.program);
-      }
-      const showPlanet = Boolean(settings.planet && planetImage);
-      if (showPlanet) {
-        if (globeRange !== settings.planetRange) {
-          globeRange = settings.planetRange;
-          globeMesh = planetMesh(globeRange);
-          upload(globeMesh, planetBuffer, gl.STATIC_DRAW);
-        }
-        gl.bindTexture(gl.TEXTURE_2D, planetTexture);
-        if (globeImage !== planetImage) {
-          globeImage = planetImage;
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, planetImage);
-        }
-        use(globe);
-        draw(globeMesh, planetBuffer);
-        gl.useProgram(flat.program);
-      }
       if (!inScene) {
         if (showTerrain) draw(hillMesh, hillBuffer);
         return null;
@@ -630,11 +656,12 @@
       if (showSkybox) draw(wireMesh, wireBuffer, gl.LINES);
       draw(gridMesh, gridBuffer, gl.LINES);
       if (showBounds) {
-        if (boundsSettings !== settings || boundsLayer !== layer) {
-          effectBounds(boundsMesh, settings, layer);
+        const selected = layers.find(layer => layer.id === selectedId);
+        if (boundsSettings !== selected?.properties || boundsId !== selectedId) {
+          effectBounds(boundsMesh, selected?.properties, selected?.type);
           upload(boundsMesh, boundsBuffer, gl.DYNAMIC_DRAW);
-          boundsSettings = settings;
-          boundsLayer = layer;
+          boundsSettings = selected?.properties;
+          boundsId = selectedId;
         }
         draw(boundsMesh, boundsBuffer, gl.LINES);
       }
@@ -647,7 +674,7 @@
       }
       draw(frustumMesh, frustumBuffer, gl.LINES);
 
-      return sceneFrame(settings, view, aspect, canvas.clientHeight, stars, frustumMesh, showSkybox, showPlanet);
+      return sceneFrame(layers, view, aspect, canvas.clientHeight, stars, frustumMesh, showSkybox, planetImages);
     };
   }
 

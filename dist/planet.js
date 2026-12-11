@@ -20,8 +20,11 @@
       const canvas = document.createElement("canvas");
       const side = Math.min(image.width, image.height);
       canvas.width = canvas.height = Math.min(side, maxTextureSize);
-      canvas.getContext("2d").drawImage(image, (image.width - side) / 2, (image.height - side) / 2,
-        side, side, 0, 0, canvas.width, canvas.height);
+      const cropX = Math.floor((image.width - side) / 2);
+      const cropY = Math.floor((image.height - side) / 2);
+      const context = canvas.getContext("2d");
+      context.imageSmoothingEnabled = side > canvas.width;
+      context.drawImage(image, cropX, cropY, side, side, 0, 0, canvas.width, canvas.height);
       return canvas.toDataURL("image/png");
     } finally {
       image.close();

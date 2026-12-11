@@ -32,6 +32,7 @@
     let frame;
 
     function createHandle([key, label, axis]) {
+      const node = selected;
       const handle = document.createElement("button");
       const [min, max, step] = ranges[key];
       handle.type = "button";
@@ -49,27 +50,28 @@
       const coordinate = event => axis === "x" ? event.clientX : -event.clientY;
 
       handle.addEventListener("pointerdown", event => {
-        if (!event.isPrimary || event.button !== 0) return;
+        if (selected !== node || !event.isPrimary || event.button !== 0) return;
         event.preventDefault();
         drag = { id: event.pointerId, start: coordinate(event), value: read(key) };
         handle.focus({ preventScroll: true });
         handle.setPointerCapture(event.pointerId);
       });
       handle.addEventListener("pointermove", event => {
-        if (drag?.id !== event.pointerId) return;
+        if (selected !== node || drag?.id !== event.pointerId) return;
         const travel = Math.max(180, Math.min(360, canvas.clientHeight));
         const delta = (coordinate(event) - drag.start) * (max - min) / travel;
         write(key, Math.round((drag.value + delta) / step) * step);
       });
       const cancel = () => {
         if (!drag) return;
-        write(key, drag.value);
+        if (selected === node) write(key, drag.value);
         if (handle.hasPointerCapture(drag.id)) handle.releasePointerCapture(drag.id);
         drag = null;
       };
       handle.addEventListener("pointercancel", cancel);
       handle.addEventListener("lostpointercapture", () => { drag = null; });
       handle.addEventListener("keydown", event => {
+        if (selected !== node) return;
         if (event.key === "Escape" && drag) {
           event.stopPropagation();
           cancel();
@@ -115,7 +117,7 @@
       frame = nextFrame;
       const width = canvas.clientWidth;
       const height = canvas.clientHeight;
-      const [x, y] = frame?.anchors[selected?.type] ?? [-1, -1];
+      const [x, y] = frame?.anchors.get(selected?.id) ?? [-1, -1];
       handles.hidden = !handles.childElementCount || x < 0 || x > width || y < 0 || y > height;
       if (handles.hidden) return;
       const inset = Math.min(handles.offsetWidth / 2 + 4, width / 2);
@@ -137,7 +139,7 @@
       planetDrag(clientX, clientY) {
         if (selected?.type !== "planet" || !["move", "scale"].includes(tool)) return null;
         const { left, top } = canvas.getBoundingClientRect();
-        const update = frame?.planetDrag(clientX - left, clientY - top, tool);
+        const update = frame?.planetDrag(selected.id, clientX - left, clientY - top, tool);
         return update && ((x, y) => update(x - left, y - top));
       },
       pick(clientX, clientY) {

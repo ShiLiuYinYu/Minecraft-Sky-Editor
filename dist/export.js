@@ -13,7 +13,7 @@
     + "BufferBuilder BufferUploader DefaultVertexFormat PoseStack Tesselator VertexFormat GlStateManager "
     + "RenderSystem Camera ClientLevel DimensionSpecialEffects GameRenderer ShaderInstance Matrix4f ResourceLocation "
     + "FogType LivingEntity MobEffects Dist RegisterDimensionSpecialEffectsEvent SubscribeEvent Mod Runnable Math "
-    + "Integer List Objects RegisterShadersEvent IOException Point Color String Override").toLowerCase().split(" "));
+    + "Integer List Objects RegisterShadersEvent IOException Point Region Color String Override").toLowerCase().split(" "));
   const identifier = value => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(value) && !keywords.has(value);
   const windowsDevice = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i;
 
@@ -36,7 +36,7 @@
     return errors;
   }
 
-  function scene(packageName, className, modId, effectsId, hasPlanet) {
+  function scene(packageName, className, modId, effectsId, layers, hasAurora, hasPlanet) {
     return `package ${packageName};
 
 import com.mojang.blaze3d.systems.RenderSystem;
@@ -53,23 +53,20 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.level.material.FogType;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.RegisterDimensionSpecialEffectsEvent;
-import net.minecraftforge.client.event.RegisterShadersEvent;
-import net.minecraftforge.eventbus.api.SubscribeEvent;
+${hasAurora ? "import net.minecraftforge.client.event.RegisterShadersEvent;\n" : ""}import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
 import org.joml.Matrix4f;
 
-import java.io.IOException;
-import java.util.List;
+${hasAurora ? "import java.io.IOException;\n" : ""}import java.util.List;
 import java.util.Objects;
+${hasPlanet ? `\nimport ${packageName}.SkyMesh.Point;\nimport ${packageName}.SkyMesh.Region;\n` : ""}
 
 @Mod.EventBusSubscriber(modid = "${modId}", value = Dist.CLIENT, bus = Mod.EventBusSubscriber.Bus.MOD)
 public final class ${className} extends DimensionSpecialEffects.OverworldEffects {
     private static final ResourceLocation EFFECTS_ID = Objects.requireNonNull(ResourceLocation.tryParse("${effectsId}"));
 
-    private final List<SkyLayer> layers = List.of(
-            new SkyGradientLayer(),
-            new StarfieldLayer(),
-            new AuroraLayer()${hasPlanet ? ",\n            new PlanetLayer()" : ""}
+    private static final List<SkyLayer> LAYERS = List.of(
+${layers.map(layer => "            " + layer).join(",\n")}
     );
 
     private ${className}() {}
@@ -79,12 +76,14 @@ public final class ${className} extends DimensionSpecialEffects.OverworldEffects
         event.register(EFFECTS_ID, new ${className}());
     }
 
-    @SubscribeEvent
+${hasAurora ? `    @SubscribeEvent
     public static void registerShaders(RegisterShadersEvent event) throws IOException {
-        AuroraLayer.registerShader(event);
+        for (SkyLayer layer : LAYERS) {
+            if (layer instanceof AuroraLayer aurora) aurora.registerShader(event);
+        }
     }
 
-    @Override
+` : ""}    @Override
     public boolean renderSky(ClientLevel level, int ticks, float partialTick, PoseStack poseStack,
                              Camera camera, Matrix4f projectionMatrix, boolean isFoggy, Runnable setupFog) {
         if (isFoggy || camera.getFluidInCamera() != FogType.NONE
@@ -104,7 +103,7 @@ public final class ${className} extends DimensionSpecialEffects.OverworldEffects
             Matrix4f view = poseStack.last().pose();
             double time = (ticks + (double) partialTick) / 20.0;
             BufferBuilder buffer = Tesselator.getInstance().getBuilder();
-            for (SkyLayer layer : layers) {
+            for (SkyLayer layer : LAYERS) {
                 layer.render(buffer, view, time);
             }
         } finally {
@@ -181,7 +180,7 @@ void main() {
 /execute in ${effectsId} run tp @s 0 150 0
 \`\`\`
 
-场景类中的 layers 列表决定绘制顺序。天空渐变、星空和极光各有一个 Java 文件。极光的着色器位于 \`src/main/resources/assets/${modId}/shaders/core/\`。${hasPlanet ? "行星图层使用 textures/sky_workshop/ 下的 PNG 贴图。" : ""}
+场景类中的 LAYERS 列表按编辑器中的顺序创建图层。极光实例的着色器位于 \`src/main/resources/assets/${modId}/shaders/core/sky_workshop/\`，以对象 ID 命名。${hasPlanet ? "行星实例使用 textures/sky_workshop/ 下以对象 ID 命名的 PNG 贴图。" : ""}
 
 接入已有模组时，合并各效果、场景类和 assets 下的资源，并让导出时的 Mod ID 与实际模组一致。将目标维度类型 JSON 的 effects 字段设为 \`${effectsId}\`。
 `,
@@ -259,25 +258,20 @@ side = "BOTH"
     };
   }
 
-  function generate(values, config) {
+  function generate(layers, config) {
     const errors = validate(config);
     if (Object.keys(errors).length) throw new Error(Object.values(errors)[0]);
-    const v = SkyScene.normalize(values);
     const { packageName, className, modId, effectsPath } = config;
     const projectName = modId + "-sky";
     const effectsId = modId + ":" + effectsPath;
     const java = "src/main/java/" + packageName.replaceAll(".", "/") + "/";
     const resources = "src/main/resources/";
     const data = resources + "data/" + modId + "/";
-    const shaderPath = "sky_workshop/" + effectsPath;
-    const shaderName = modId + ":" + shaderPath;
-    const shaders = resources + "assets/" + modId + "/shaders/core/" + shaderPath;
-    const hasPlanet = Boolean(v.planet && v.planetTexture);
+    const assets = resources + "assets/" + modId + "/";
+    const effectsFolder = "sky_workshop/" + effectsPath + "/";
+    const hasAurora = layers.some(layer => layer.type === "aurora");
+    const hasPlanet = layers.some(({ type, properties }) => type === "planet" && properties.planet && properties.planetTexture);
     const files = {
-      [java + className + ".java"]: scene(packageName, className, modId, effectsId, hasPlanet),
-      [java + "SkyGradientLayer.java"]: ForgeSkyLayers.gradient(packageName, v),
-      [java + "StarfieldLayer.java"]: ForgeSkyLayers.stars(packageName, v),
-      [java + "AuroraLayer.java"]: ForgeSkyLayers.aurora(packageName, v, shaderName),
       [java + "SkyLayer.java"]: layerInterface(packageName),
       [java + "SkyMesh.java"]: ForgeSkyLayers.mesh(packageName),
       [java + "SkyWorkshopMod.java"]: `package ${packageName};
@@ -304,15 +298,31 @@ public final class SkyWorkshopMod {}
         }
       })
     };
-    for (const [extension, source] of Object.entries(auroraShaders(v, shaderName))) {
-      files[shaders + "." + extension] = source;
+    const instances = [];
+    if (hasAurora) files[java + "AuroraLayer.java"] = ForgeSkyLayers.aurora(packageName);
+    if (hasPlanet) files[java + "PlanetLayer.java"] = ForgeSkyLayers.planet(packageName);
+    for (const { id, type, properties } of layers) {
+      if (type === "sky") {
+        files[java + "SkyGradientLayer.java"] = ForgeSkyLayers.gradient(packageName, properties);
+        instances.push("new SkyGradientLayer()");
+      } else if (type === "stars") {
+        files[java + "StarfieldLayer.java"] = ForgeSkyLayers.stars(packageName, properties);
+        instances.push("new StarfieldLayer()");
+      } else if (type === "aurora") {
+        const path = effectsFolder + id;
+        const shader = modId + ":" + path;
+        instances.push(`new AuroraLayer("${shader}", ${properties.aurora && properties.opacity > 0}, ${properties.speed})`);
+        for (const [extension, source] of Object.entries(auroraShaders(properties, shader))) {
+          files[assets + "shaders/core/" + path + "." + extension] = source;
+        }
+      } else if (type === "planet" && properties.planet && properties.planetTexture) {
+        const texture = "textures/" + effectsFolder + id + ".png";
+        files[assets + texture] = SkyPlanet.pngBytes(properties.planetTexture);
+        instances.push(`new PlanetLayer("${modId}:${texture}", ${ForgeSkyLayers.region(properties.planetRange)})`);
+      }
     }
-    if (hasPlanet) {
-      const texture = "textures/" + shaderPath + "/planet.png";
-      files[java + "PlanetLayer.java"] = ForgeSkyLayers.planet(packageName, v, modId + ":" + texture);
-      files[resources + "assets/" + modId + "/" + texture] = SkyPlanet.pngBytes(v.planetTexture);
-    }
-    return { projectName, effectsId, files };
+    const source = scene(packageName, className, modId, effectsId, instances, hasAurora, hasPlanet);
+    return { projectName, effectsId, files: { [java + className + ".java"]: source, ...files } };
   }
 
   globalThis.SkyExport = Object.freeze({ identity, validate, generate });
