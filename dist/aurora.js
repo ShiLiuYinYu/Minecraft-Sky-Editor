@@ -21,13 +21,36 @@
     Gradient: "vec4[6]"
   };
 
-  function values(settings) {
+  function pathLimits(settings) {
+    const excursion = 10.65 * settings.wave + 2.5 * (settings.ribbons - 1);
+    const { DEG } = SkyRange;
+    return [-excursion * DEG, (defaultHeight * settings.verticalStretch + excursion) * DEG];
+  }
+
+  function values(settings, path) {
     const gradient = settings.gradient.map(({ at, color }) => [
       ...[1, 3, 5].map(offset => parseInt(color.slice(offset, offset + 2), 16) / 255), at / 100
     ]);
     while (gradient.length < MAX_STOPS) gradient.push(gradient.at(-1));
-    const { axis, north, east, start, sweep, inner, outer } = SkyRange.region(settings.auroraRange);
     const { DEG } = SkyRange;
+    const config = {
+      Texture: [settings.wave, settings.streakDensity, settings.gapDensity, settings.gapDepth],
+      CurtainDensity: settings.curtainDensity,
+      Light: [settings.opacity, settings.lowerSoftness, settings.upperSoftness],
+      Layers: [settings.auroraCount ?? 1, settings.ribbons],
+      Gradient: gradient
+    };
+    if (path) {
+      const { segments, length } = SkyAuroraPath.geometry(settings.auroraPath);
+      return {
+        ...config,
+        PatternScale: [Math.max(length / 2, 0.001), defaultHeight * DEG * settings.verticalStretch],
+        PathCount: segments.length,
+        PathLimits: pathLimits(settings),
+        PathPoints: [...segments.map(({ a, start }) => [...a, start]), [...segments.at(-1).b, length]]
+      };
+    }
+    const { axis, north, east, start, sweep, inner, outer } = SkyRange.region(settings.auroraRange);
     const { yaw, roll } = settings.auroraRange;
     const bearing = (yaw + roll) * DEG + start + sweep / 2;
     return {
@@ -35,12 +58,8 @@
       PatternScale: [defaultSweep / 2 * DEG * settings.horizontalStretch, defaultHeight * DEG * settings.verticalStretch],
       OverheadNorth: [Math.sin(bearing), -Math.cos(bearing)],
       RangeAxis: axis, RangeNorth: north, RangeEast: east,
-      Texture: [settings.wave, settings.streakDensity, settings.gapDensity, settings.gapDepth],
-      CurtainDensity: settings.curtainDensity,
+      ...config,
       NoiseType: settings.noiseType === "legacy" ? 1 : 0,
-      Light: [settings.opacity, settings.lowerSoftness, settings.upperSoftness],
-      Layers: [settings.auroraCount, settings.ribbons],
-      Gradient: gradient
     };
   }
 
@@ -70,25 +89,35 @@
       SkyRange.region(settings.auroraRange, 360 * index / settings.auroraCount));
   }
 
-  function fragment(settings) {
-    let declarations = `uniform vec4 Orientation, Texture;
-uniform vec3 Light, RangeAxis, RangeNorth, RangeEast;
-uniform vec2 PatternScale, OverheadNorth, Layers;
-uniform float CurtainDensity;
-uniform int NoiseType;
-uniform vec4 Gradient[${MAX_STOPS}];`;
-    if (settings) {
-      const config = values(settings);
-      const literal = number => number.toFixed(8);
-      const vector = parts => `vec${parts.length}(${parts.map(literal).join(", ")})`;
-      declarations = Object.entries(parameters).map(([name, type]) => {
-        if (name === "Gradient") {
-          return `const vec4 Gradient[${MAX_STOPS}] = ${type}(${config.Gradient.map(vector).join(", ")});`;
-        }
-        const value = type === "int" ? config[name] : type === "float" ? literal(config[name]) : vector(config[name]);
-        return `const ${type} ${name} = ${value};`;
-      }).join("\n");
-    }
+  function pathFromRange(settings) {
+    const area = SkyRange.region(settings.auroraRange);
+    if (area.outer <= area.inner) return [];
+    const distance = SkyRange.clamp((90 - defaultAltitude) * SkyRange.DEG, area.inner, area.outer);
+    const count = Math.min(SkyAuroraPath.maxPoints, Math.max(2, Math.ceil(area.sweep / (35 * SkyRange.DEG)) + 1));
+    const points = Array.from({ length: count }, (_, i) =>
+      SkyRange.angles(SkyRange.point(area, area.start + i * area.sweep / (count - 1), distance)));
+    return SkyAuroraPath.normalize(points, []);
+  }
+
+  function parameterTypes(path, segmentCount = SkyAuroraPath.maxSegments) {
+    if (!path) return parameters;
+    const { PatternScale, Texture, CurtainDensity, Light, Layers, Gradient } = parameters;
+    return { PatternScale, Texture, CurtainDensity, Light, Layers, Gradient, PathCount: "int",
+      PathLimits: "vec2", PathPoints: `vec4[${segmentCount + 1}]` };
+  }
+
+  function fragment(settings, path = Boolean(settings?.auroraPath && !settings.auroraRange)) {
+    const config = settings && values(settings, path);
+    const literal = number => number.toFixed(8);
+    const vector = parts => `vec${parts.length}(${parts.map(literal).join(", ")})`;
+    const declarations = Object.entries(parameterTypes(path, config?.PathCount)).map(([name, type]) => {
+      const [base, count] = type.split("[");
+      const declaration = `${base} ${name}${count ? "[" + count : ""}`;
+      if (!config) return `uniform ${declaration};`;
+      const value = count ? `${type}(${config[name].map(vector).join(", ")})`
+        : type === "int" ? config[name] : type === "float" ? literal(config[name]) : vector(config[name]);
+      return `const ${declaration} = ${value};`;
+    }).join("\n");
 
     return `
 ${declarations}
@@ -184,8 +213,9 @@ vec3 legacyGroupLight(float offset, float height, int group, int layerCount) {
     for (int layer = layerCount - 1; layer >= 0; layer--) {
         float layerOffset = float(layer) - (Layers.y - 1.0) * 0.5;
         float variation = float(group) * 1.37 + float(layer) * 0.95;
-        float column = 0.5 + (offset - radians(8.0) * layerOffset) / (2.0 * PatternScale.x);
-        float u = column;
+        float u = 0.5 + (offset - radians(8.0) * layerOffset) / (2.0 * PatternScale.x);
+${path ? "" : `
+        float column = u;
         // Reverse the height-dependent lean from the original curtain mesh.
         for (int i = 0; i < 2; i++) {
             float rise = clamp(legacyHeight(u, elevation, layerOffset, variation), 0.0, 1.0);
@@ -193,6 +223,7 @@ vec3 legacyGroupLight(float offset, float height, int group, int layerCount) {
                                           + 1.4 * sin(AuroraTime * 0.45 + 3.0 * u));
             u = column - rise * lean / (2.0 * PatternScale.x);
         }
+`}
         float rise = legacyHeight(u, elevation, layerOffset, variation);
         if (rise < 0.0 || rise > 1.0) continue;
         float lower = Light.y > 0.0 ? smoothstep(0.0, Light.y * 0.55, rise) : 1.0;
@@ -212,6 +243,50 @@ vec3 legacyGroupLight(float offset, float height, int group, int layerCount) {
     return light;
 }
 
+${path ? `
+float crossBearing(vec2 a, vec2 b) {
+    return a.x * b.y - a.y * b.x;
+}
+
+vec3 aurora(vec3 direction) {
+    vec3 ray = normalize(direction);
+    float horizontal = length(ray.xz);
+    if (horizontal <= 1e-7) return vec3(0.0);
+    vec2 bearing = ray.xz / horizontal;
+    float pitch = atan(ray.y, horizontal);
+    float span = 2.0 * PatternScale.x;
+    float endFade = min(0.22, 0.16 * span);
+    const float edgeWidth = ${literal(SkyAuroraPath.edgeWidth)};
+    vec3 light = vec3(0.0);
+    // A vertical column keeps its horizontal bearing. A folded path can cross that meridian more than once.
+    vec4 previous = PathPoints[0];
+    float from = crossBearing(bearing, previous.xz);
+    for (int i = 0; i < PathCount; i++) {
+        vec4 a = previous;
+        vec4 next = PathPoints[i + 1];
+        float to = crossBearing(bearing, next.xz);
+        float start = from;
+        previous = next;
+        from = to;
+        // Use a narrow feather for almost edge-on spans whose projected width would vanish.
+        bool crossing = (start < 0.0) != (to < 0.0);
+        float width = edgeWidth * dot(a.xz, next.xz);
+        if (!crossing && abs(crossBearing(a.xz, next.xz)) >= width) continue;
+        float t = crossing ? start / (start - to) : 0.5;
+        vec3 base = mix(a.xyz, next.xyz, t);
+        float forward = dot(bearing, base.xz);
+        if (forward <= 1e-7) continue;
+        float distance = pitch - atan(base.y, length(base.xz));
+        if (distance < PathLimits.x || distance > PathLimits.y) continue;
+        float travel = a.w + atan(length(cross(a.xyz, base)), dot(a.xyz, base));
+        float fade = smoothstep(0.0, endFade, min(travel, span - travel));
+        if (!crossing) fade *= 1.0 - smoothstep(0.0, edgeWidth * forward, abs(crossBearing(bearing, base.xz)));
+        if (fade <= 0.0) continue;
+        light = max(light, legacyGroupLight(travel - PatternScale.x, distance / PatternScale.y, 0, int(Layers.y)) * fade);
+    }
+    return light * Light.x;
+}
+` : `
 vec2 overheadPoint(vec2 slope, float rise, float thickness) {
     // The same horizontal footprint emits at every world height along a curtain.
     return slope * (1.0 + 0.75 * thickness * rise);
@@ -394,28 +469,24 @@ vec3 aurora(vec3 direction) {
     }
     return (1.0 - transmittance) * (Light.x * radialFade);
 }
+`}
 `;
   }
 
-  function bind(gl, program) {
-    const locations = Object.fromEntries(Object.keys(parameters).map(name =>
-      [name, gl.getUniformLocation(program, name === "Gradient" ? "Gradient[0]" : name)]));
+  function bind(gl, program, path = false) {
+    const setters = { vec4: "uniform4fv", vec3: "uniform3fv", vec2: "uniform2fv", float: "uniform1f", int: "uniform1i" };
+    const bindings = Object.entries(parameterTypes(path)).map(([name, type]) => {
+      const [base, count] = type.split("[");
+      return { name, setter: setters[base], array: Boolean(count),
+        location: gl.getUniformLocation(program, count ? name + "[0]" : name) };
+    });
     const timeUniform = gl.getUniformLocation(program, "AuroraTime");
     return {
       settings(settings) {
-        const config = values(settings);
-        gl.uniform4fv(locations.Orientation, config.Orientation);
-        gl.uniform2fv(locations.PatternScale, config.PatternScale);
-        gl.uniform2fv(locations.OverheadNorth, config.OverheadNorth);
-        gl.uniform3fv(locations.RangeAxis, config.RangeAxis);
-        gl.uniform3fv(locations.RangeNorth, config.RangeNorth);
-        gl.uniform3fv(locations.RangeEast, config.RangeEast);
-        gl.uniform4fv(locations.Texture, config.Texture);
-        gl.uniform1f(locations.CurtainDensity, config.CurtainDensity);
-        gl.uniform1i(locations.NoiseType, config.NoiseType);
-        gl.uniform3fv(locations.Light, config.Light);
-        gl.uniform2fv(locations.Layers, config.Layers);
-        gl.uniform4fv(locations.Gradient, config.Gradient.flat());
+        const config = values(settings, path);
+        for (const { name, setter, array, location } of bindings) {
+          gl[setter](location, array ? config[name].flat() : config[name]);
+        }
       },
       time(seconds) {
         gl.uniform1f(timeUniform, seconds);
@@ -423,5 +494,7 @@ vec3 aurora(vec3 direction) {
     };
   }
 
-  globalThis.SkyAurora = Object.freeze({ fragment, bind, legacyRange, regions, noiseTypes, maxStops: MAX_STOPS });
+  const isType = type => type === "aurora" || type === "sine-aurora";
+  globalThis.SkyAurora = Object.freeze({ fragment, bind, legacyRange, regions, pathFromRange, pathLimits,
+    isType, noiseTypes, maxStops: MAX_STOPS });
 })();

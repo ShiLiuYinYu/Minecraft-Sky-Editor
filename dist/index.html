@@ -7,6 +7,7 @@
   <title>天空工坊 · Minecraft 天空渲染编辑器</title>
   <link rel="stylesheet" href="styles.css">
   <script defer src="sky-range.js"></script>
+  <script defer src="aurora-path.js"></script>
   <script defer src="aurora.js"></script>
   <script defer src="planet.js"></script>
   <script defer src="scene.js"></script>
@@ -64,6 +65,7 @@
               <button type="button" class="icon-button" data-tool="move" aria-pressed="false" aria-label="移动（G）" title="移动（G）"><span data-icon="move"></span></button>
               <button type="button" class="icon-button" data-tool="rotate" aria-pressed="false" aria-label="旋转（R）" title="旋转（R）"><span data-icon="rotate"></span></button>
               <button type="button" class="icon-button" data-tool="scale" aria-pressed="false" aria-label="缩放（T）" title="缩放（T）"><span data-icon="scale"></span></button>
+              <button type="button" class="icon-button" data-tool="path" aria-pressed="false" aria-label="编辑极光轴线（P）" title="编辑极光轴线（P）" hidden><span data-icon="sine-aurora"></span></button>
             </div>
             <button id="skybox" type="button" class="view-option" aria-pressed="true"><span data-icon="cube"></span>天空盒</button>
             <button id="bounds" type="button" class="view-option" aria-pressed="true"><span data-icon="bounds"></span>效果边界</button>
@@ -92,6 +94,7 @@
           <canvas id="sky" tabindex="0" aria-label="天空场景视口" aria-describedby="preview-help"></canvas>
           <span id="heading" class="heading"></span>
           <div id="scene-handles" class="scene-handles" role="group" aria-label="变换手柄" hidden></div>
+          <div id="path-handles" class="path-handles" aria-hidden="true" hidden></div>
           <span id="camera-position" class="camera-position"></span>
           <div class="render-error" hidden></div>
         </div>

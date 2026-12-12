@@ -27,6 +27,7 @@
     shrink: '<path d="M9 4v5H4m16 0h-5V4m0 16v-5h5m-16 0h5v5"/>',
     sliders: '<path d="M3 6h7m4 0h7M3 12h12m4 0h2M3 18h3m4 0h11M10 4v4m9 2v4m-9 2v4"/>',
     aurora: '<path d="M2 14c3 0 3-6 6-6s3 8 6 8 3-5 8-5M3 19c4 0 4-5 6-5m6 6c3 0 4-3 6-3"/>',
+    "sine-aurora": '<path d="M3 16c4 0 4-8 9-8s5 6 9 6"/><circle cx="3" cy="16" r="1.5"/><circle cx="12" cy="8" r="1.5"/><circle cx="21" cy="14" r="1.5"/>',
     stars: '<path d="m11 3 1.7 5.3L18 10l-5.3 1.7L11 17l-1.7-5.3L4 10l5.3-1.7L11 3Zm7 12v6m-3-3h6"/>',
     planet: '<circle cx="12" cy="12" r="7"/><ellipse cx="12" cy="12" rx="11" ry="3" transform="rotate(-30 12 12)"/>',
     sky: '<path d="M7 17H5a3 3 0 0 1 0-6 5 5 0 0 1 9.5-1.8A4 4 0 1 1 17 17H7Z"/>',
@@ -116,6 +117,7 @@
         ] }
       ]
     },
+    "sine-aurora": { title: "正弦极光", enable: "aurora" },
     stars: {
       title: "星星渲染", enable: "stars",
       colors: [["starColor", "星光颜色"]],
@@ -154,28 +156,35 @@
     return JSON.stringify(Object.keys(properties).sort().map(key => properties[key]));
   }
   function presetAurora() {
-    return selectedObject?.type === "aurora" ? selectedObject : layers.find(node => node.type === "aurora");
+    return SkyAurora.isType(selectedObject?.type) ? selectedObject : layers.find(node => SkyAurora.isType(node.type));
   }
   function skyFacing() {
     const aurora = presetAurora();
     return aurora ? SkyScene.auroraFacing(aurora.properties) : SkySceneDocument.cameraDefaults.yaw;
   }
-  const presetSignatures = SkyScene.presets.map(({ settings: preset }) => {
-    const normalized = SkyScene.normalize(preset);
-    return presetSignature(Object.assign({}, ...["sky", "stars", "aurora"].map(type =>
-      SkySceneDocument.propertiesFor(type, normalized))));
-  });
+  function presetProperties(type, normalized) {
+    const properties = SkySceneDocument.propertiesFor(type, normalized);
+    delete properties.auroraPath;
+    return properties;
+  }
+  const presetSignatures = Object.fromEntries(["aurora", "sine-aurora"].map(type => [type,
+    SkyScene.presets.map(({ settings: preset }) => {
+      const normalized = SkyScene.normalize(preset);
+      return presetSignature(Object.assign({}, ...["sky", "stars", type].map(key => presetProperties(key, normalized))));
+    })]));
   function markPresets() {
     const aurora = presetAurora();
     const signature = presetSignature(Object.assign({}, ...layers
       .filter(node => node.type === "sky" || node.type === "stars" || node === aurora)
-      .map(node => node.properties)));
-    presetButtons.forEach((button, index) => button.setAttribute("aria-pressed", signature === presetSignatures[index]));
+      .map(node => presetProperties(node.type, node.properties))));
+    presetButtons.forEach((button, index) => button.setAttribute("aria-pressed",
+      signature === presetSignatures[aurora?.type ?? "aurora"][index]));
   }
 
   const panel = $("#settings-content");
   const sliderUpdates = new Map();
   let selectedObject = null;
+  let pathIndex = 0;
 
   function updateSettings() {
     const saved = persist();
@@ -190,7 +199,7 @@
     const aurora = presetAurora();
     for (const node of layers) {
       if (node.type === "sky" || node.type === "stars" || node === aurora) {
-        node.properties = SkySceneDocument.propertiesFor(node.type, normalized);
+        node.properties = { ...node.properties, ...presetProperties(node.type, normalized) };
       }
     }
     updateSettings();
@@ -199,8 +208,122 @@
 
   function change(key, value) {
     const normalized = SkyScene.normalize({ ...selectedObject.properties, [key]: value });
+    if (selectedObject.type === "sine-aurora") normalized.auroraPath = selectedObject.properties.auroraPath;
     selectedObject.properties = SkySceneDocument.propertiesFor(selectedObject.type, normalized);
     updateSettings();
+  }
+
+  function editPath(points, index) {
+    const next = SkyAuroraPath.normalize(points, []);
+    if (next.length !== points.length) return;
+    pathIndex = index;
+    selectedObject.properties = { ...selectedObject.properties, auroraPath: next };
+    updateSettings();
+  }
+
+  function movePathPoint(index, angles) {
+    const points = selectedObject.properties.auroraPath.slice();
+    points[index] = { yaw: Number(angles.yaw.toFixed(2)), pitch: Number(angles.pitch.toFixed(2)) };
+    editPath(points, index);
+  }
+
+  function removePathPoint() {
+    const points = selectedObject.properties.auroraPath;
+    if (points.length <= SkyAuroraPath.minPoints) return;
+    editPath(points.filter((_, i) => i !== pathIndex), Math.min(pathIndex, points.length - 2));
+  }
+
+  function pathControls(node) {
+    const details = element("details", "control-section");
+    const fields = element("div", "controls section-fields");
+    const label = element("label", "number-field", "控制点");
+    const select = element("select");
+    label.append(select);
+    const coordinates = element("div", "path-fields");
+    const inputs = Object.fromEntries([["yaw", "方位（°）"], ["pitch", "仰角（°）"]].map(([key, name]) => {
+      const wrapper = element("label", "number-field", name);
+      const input = element("input");
+      input.type = "number";
+      [input.min, input.max] = SkyRange.fields[key];
+      input.step = 0.01;
+      input.addEventListener("change", () => {
+        if (Number.isFinite(input.valueAsNumber)) {
+          movePathPoint(pathIndex, { ...node.properties.auroraPath[pathIndex], [key]: input.valueAsNumber });
+        }
+        refresh();
+      });
+      wrapper.append(input);
+      coordinates.append(wrapper);
+      return [key, input];
+    }));
+    const actions = element("div", "path-actions");
+    const edit = element("button", "button subtle", "在球面编辑（P）");
+    const insert = element("button", "button subtle", "插入控制点");
+    const remove = element("button", "button subtle", "移除控制点");
+    for (const button of [edit, insert, remove]) button.type = "button";
+    edit.addEventListener("click", () => {
+      sceneTools.setTool("path");
+      canvas.focus({ preventScroll: true });
+    });
+    function insertAt(points) {
+      return Math.min(pathIndex + 1, points.length - 1);
+    }
+    function refresh() {
+      const points = node.properties.auroraPath;
+      if (select.options.length !== points.length) {
+        select.replaceChildren(...points.map((_, i) => new Option(String(i + 1), i)));
+      }
+      select.value = pathIndex;
+      for (const [key, input] of Object.entries(inputs)) input.value = Number(points[pathIndex][key].toFixed(2));
+      const index = insertAt(points);
+      const a = SkyAuroraPath.direction(points[index - 1]);
+      const b = SkyAuroraPath.direction(points[index]);
+      insert.disabled = points.length >= SkyAuroraPath.maxPoints || SkyRange.dot(a, b) > Math.cos(0.5 * SkyRange.DEG);
+      remove.disabled = points.length <= SkyAuroraPath.minPoints;
+    }
+    select.addEventListener("change", () => {
+      pathIndex = Number(select.value);
+      refresh();
+      redraw = true;
+    });
+    insert.addEventListener("click", () => {
+      const points = node.properties.auroraPath.slice();
+      const index = insertAt(points);
+      const a = SkyAuroraPath.direction(points[index - 1]);
+      const b = SkyAuroraPath.direction(points[index]);
+      points.splice(index, 0, SkyRange.angles(SkyAuroraPath.midpoint(a, b)));
+      editPath(points, index);
+    });
+    remove.addEventListener("click", removePathPoint);
+    sliderUpdates.set("auroraPath", refresh);
+    refresh();
+    actions.append(edit, insert, remove);
+    fields.append(label, coordinates, actions);
+    details.open = true;
+    details.append(element("summary", "", "球面轴线"), fields);
+    return details;
+  }
+
+  function legacyPathButton(node) {
+    const button = element("button", "button subtle", "从范围新建正弦极光");
+    button.type = "button";
+    function refresh() {
+      button.hidden = node.properties.noiseType !== "legacy";
+      button.disabled = !button.hidden && !SkyAurora.pathFromRange(node.properties).length;
+    }
+    button.addEventListener("click", () => {
+      const auroraPath = SkyAurora.pathFromRange(node.properties);
+      if (button.hidden || !auroraPath.length) return;
+      const duplicate = SkySceneDocument.addObject(scene, "sine-aurora", node.name + " · 正弦极光");
+      duplicate.properties = SkySceneDocument.propertiesFor(duplicate.type, { ...node.properties, auroraPath });
+      SkySceneDocument.moveObject(rendering, duplicate, node, "after");
+      refreshHierarchy(duplicate);
+      sceneTools.setTool("path");
+      updateSettings();
+    });
+    sliderUpdates.set("copyPath", refresh);
+    refresh();
+    return button;
   }
 
   const { rangeKeys } = SkySceneDocument;
@@ -508,9 +631,9 @@
       const title = element("div", "group-title");
       title.append(element("h3", "", node.name));
       const controls = element("div", "controls");
-      const canMove = node.children.some(child => rangeKeys[child.type]);
+      const canMove = node.children.some(SkySceneTools.groupMovable);
       controls.append(element("p", "help", canMove ? "按 G 切换到移动工具，在场景视口拖动整组。"
-        : "将带显示范围的对象拖到组名上，即可整体移动。"));
+        : "将带显示范围或轴线的对象拖到组名上，即可整体移动。"));
       const ungroup = element("button", "button subtle", "解散组");
       ungroup.type = "button";
       ungroup.addEventListener("click", () => deleteObject(node));
@@ -545,19 +668,28 @@
     }
 
     const controls = element("div", "controls");
-    if (type === "aurora") {
-      const noiseLabel = element("label", "number-field", "噪声类型");
-      const noiseType = element("select");
-      for (const [value, label] of Object.entries(SkyAurora.noiseTypes)) noiseType.add(new Option(label, value));
-      noiseType.value = node.properties.noiseType;
-      noiseType.addEventListener("change", () => change("noiseType", noiseType.value));
-      noiseLabel.append(noiseType);
-      controls.append(noiseLabel, gradientEditor(node));
-      for (const section of group.sections) {
+    if (SkyAurora.isType(type)) {
+      const path = type === "sine-aurora";
+      if (path) controls.append(pathControls(node));
+      else {
+        const noiseLabel = element("label", "number-field", "噪声类型");
+        const noiseType = element("select");
+        for (const [value, label] of Object.entries(SkyAurora.noiseTypes)) noiseType.add(new Option(label, value));
+        noiseType.value = node.properties.noiseType;
+        const refresh = () => { noiseType.value = node.properties.noiseType; };
+        sliderUpdates.set("noiseType", refresh);
+        noiseType.addEventListener("change", () => change("noiseType", noiseType.value));
+        noiseLabel.append(noiseType);
+        controls.append(noiseLabel, legacyPathButton(node));
+      }
+      controls.append(gradientEditor(node));
+      for (const section of groups.aurora.sections) {
         const details = element("details", "control-section");
         const fields = element("div", "controls section-fields");
+        const sliders = path ? section.sliders.filter(([key]) => !["auroraCount", "horizontalStretch"].includes(key))
+          : section.sliders;
         details.open = section.open;
-        fields.append(...section.sliders.map(field => slider(field)));
+        fields.append(...sliders.map(field => slider(field)));
         details.append(element("summary", "", section.title), fields);
         controls.append(details);
       }
@@ -600,6 +732,7 @@
   function selectSceneObject(node) {
     if (node === selectedObject) return;
     selectedObject = node;
+    pathIndex = 0;
     for (const [id, item] of treeItems) {
       if (item.hasAttribute("aria-selected")) item.setAttribute("aria-selected", id === node?.id);
     }
@@ -680,6 +813,7 @@
       button.addEventListener("click", () => {
         const node = SkySceneDocument.addObject(scene, type, input.value);
         refreshHierarchy(node);
+        if (type === "sine-aurora") sceneTools.setTool("path");
         updateSettings();
       });
       choices.append(button);
@@ -887,6 +1021,7 @@
   let fastMove = false;
   const sceneTools = SkySceneTools.create({
     viewport, canvas, onSelect: id => selectSceneObject(objects.get(id) ?? null),
+    readPathIndex: () => pathIndex,
     ranges: { ...SkyScene.ranges, ...playerRanges, ...rangeHandles },
     read(key) {
       if (selectedObject?.type === "camera") return readPlayerField(key);
@@ -996,6 +1131,7 @@
     if (redraw) {
       const options = {
         playerView, showTerrain, showSkybox, showBounds, planetImages,
+        editPath: sceneTools.tool === "path" ? selectedObject.id : null,
         selection: selectedObject ? [...SkySceneDocument.objects(selectedObject)] : [],
         playerAspect: Math.max(1, playerCanvas.clientWidth) / Math.max(1, playerCanvas.clientHeight)
       };
@@ -1033,18 +1169,27 @@
   }
 
   function beginGroupDrag(group, x, y, sensitivity) {
-    const members = group.children.filter(node => rangeKeys[node.type]).map(node => {
-      const key = rangeKeys[node.type];
-      return { node, key, range: node.properties[key] };
+    const members = group.children.filter(SkySceneTools.groupMovable).map(node => {
+      const key = rangeKeys[node.type] ?? "auroraPath";
+      const original = node.properties[key];
+      const middle = key === "auroraPath" ? original[Math.floor(original.length / 2)] : original;
+      const axis = SkyAuroraPath.direction(middle);
+      return { node, key, original, axis, yaw: middle.yaw };
     });
     if (!members.length) return null;
     const sum = [0, 0, 0];
-    for (const { range } of members) SkyRange.frame(range).axis.forEach((value, i) => { sum[i] += value; });
-    const facing = Math.hypot(...sum) < 1e-9 ? members[0].range : SkyRange.angles(sum, members[0].range.yaw);
+    for (const { axis } of members) axis.forEach((value, i) => { sum[i] += value; });
+    const facing = SkyRange.angles(Math.hypot(...sum) < 1e-9 ? members[0].axis : sum, members[0].yaw);
     const from = SkyRange.frame({ ...facing, roll: 0 });
     function apply(to) {
-      for (const { node, key, range } of members) {
-        node.properties = { ...node.properties, [key]: to ? SkyRange.reorient(range, from, to) : range };
+      for (const { node, key, original } of members) {
+        let geometry = original;
+        if (to) {
+          geometry = key === "auroraPath" ? original.map(point =>
+            SkyRange.angles(SkyRange.rotate(SkyAuroraPath.direction(point), from, to), point.yaw))
+            : SkyRange.reorient(original, from, to);
+        }
+        node.properties = { ...node.properties, [key]: geometry };
       }
       updateSettings();
     }
@@ -1059,6 +1204,22 @@
   }
 
   function beginViewportTransform(x, y, view) {
+    const point = sceneTools.pathDrag(x, y);
+    if (point) {
+      const { index, update } = point;
+      const original = selectedObject.properties.auroraPath;
+      pathIndex = index;
+      refreshSliders();
+      redraw = true;
+      return {
+        selectsPoint: true,
+        move(nextX, nextY) {
+          const angles = update(nextX, nextY);
+          if (angles) movePathPoint(index, angles);
+        },
+        cancel: () => editPath(original, index)
+      };
+    }
     if (selectedObject?.type === "group" && sceneTools.tool === "move") {
       return beginGroupDrag(selectedObject, x, y, view.fov / Math.max(1, canvas.clientHeight));
     }
@@ -1092,7 +1253,7 @@
         ? beginViewportTransform(event.clientX, event.clientY, readView()) : null;
       drag = {
         id: event.pointerId, x: event.clientX, y: event.clientY, pan: event.button === 1,
-        click: editing && event.button === 0 && !event.shiftKey,
+        click: editing && event.button === 0 && !event.shiftKey && !transform?.selectsPoint,
         transform, object: transform && selectedObject
       };
       target.setPointerCapture(event.pointerId);
@@ -1158,6 +1319,11 @@
         setSceneView(framedScene(sceneView));
         return;
       }
+      if (editing && event.key === "Delete" && sceneTools.tool === "path") {
+        event.preventDefault();
+        if (!drag?.transform) removePathPoint();
+        return;
+      }
       if (editing && event.key === "Delete" && (selectedObject?.type === "group" ||
           Object.hasOwn(SkySceneDocument.objectTypes, selectedObject?.type))) {
         event.preventDefault();
@@ -1170,6 +1336,10 @@
           drag.transform.cancel();
           target.releasePointerCapture(drag.id);
           drag = null;
+          return;
+        }
+        if (sceneTools.tool === "path") {
+          sceneTools.setTool("select");
           return;
         }
         selectSceneObject(null);

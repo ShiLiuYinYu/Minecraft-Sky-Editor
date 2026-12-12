@@ -269,7 +269,7 @@ side = "BOTH"
     const data = resources + "data/" + modId + "/";
     const assets = resources + "assets/" + modId + "/";
     const effectsFolder = "sky_workshop/" + effectsPath + "/";
-    const hasAurora = layers.some(layer => layer.type === "aurora");
+    const hasAurora = layers.some(layer => SkyAurora.isType(layer.type));
     const hasPlanet = layers.some(({ type, properties }) => type === "planet" && properties.planet && properties.planetTexture);
     const files = {
       [java + "SkyLayer.java"]: layerInterface(packageName),
@@ -308,7 +308,7 @@ public final class SkyWorkshopMod {}
       } else if (type === "stars") {
         files[java + "StarfieldLayer.java"] = ForgeSkyLayers.stars(packageName, properties);
         instances.push("new StarfieldLayer()");
-      } else if (type === "aurora") {
+      } else if (SkyAurora.isType(type)) {
         const path = effectsFolder + id;
         const shader = modId + ":" + path;
         instances.push(`new AuroraLayer("${shader}", ${properties.aurora && properties.opacity > 0}, ${properties.speed})`);

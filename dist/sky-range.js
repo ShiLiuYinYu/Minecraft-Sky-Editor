@@ -88,21 +88,22 @@
       pitch: Math.atan2(y, horizontal) / DEG };
   }
 
+  function rotate(direction, from, to) {
+    const axis = dot(direction, from.axis);
+    const north = dot(direction, from.north);
+    const east = dot(direction, from.east);
+    return to.axis.map((value, i) => axis * value + north * to.north[i] + east * to.east[i]);
+  }
+
   function reorient(range, from, to) {
-    const rotate = direction => {
-      const axis = dot(direction, from.axis);
-      const north = dot(direction, from.north);
-      const east = dot(direction, from.east);
-      return to.axis.map((value, i) => axis * value + north * to.north[i] + east * to.east[i]);
-    };
     const original = frame(range);
-    const facing = angles(rotate(original.axis), range.yaw);
+    const facing = angles(rotate(original.axis, from, to), range.yaw);
     const basis = frame({ ...facing, roll: 0 });
-    const north = rotate(original.north);
+    const north = rotate(original.north, from, to);
     const roll = Math.atan2(dot(north, basis.east), dot(north, basis.north)) / DEG;
     return { ...range, ...facing, roll };
   }
 
   globalThis.SkyRange = Object.freeze({ DEG, TAU, fields, sphere, stars, planet, normalize, frame, region,
-    point, contains, sample, angles, reorient, dot, position, wrap, clamp });
+    point, contains, sample, angles, rotate, reorient, dot, position, wrap, clamp });
 })();

@@ -1,19 +1,20 @@
 (() => {
   "use strict";
 
+  const curtainFields = ["aurora", "gradient", "lowerSoftness", "upperSoftness", "curtainDensity", "streakDensity",
+    "gapDensity", "gapDepth", "opacity", "ribbons", "verticalStretch", "wave", "speed"];
   const fields = {
     sky: ["zenith", "horizon", "nadir"],
     stars: ["stars", "starColor", "count", "brightness", "size", "twinkle", "seed", "starRange"],
-    aurora: ["aurora", "gradient", "noiseType", "auroraCount", "lowerSoftness", "upperSoftness", "curtainDensity", "streakDensity",
-      "gapDensity", "gapDepth", "opacity", "ribbons", "horizontalStretch", "verticalStretch", "wave", "speed",
-      "auroraRange"],
+    aurora: [...curtainFields, "noiseType", "auroraCount", "horizontalStretch", "auroraRange"],
+    "sine-aurora": [...curtainFields, "auroraPath"],
     planet: ["planet", "planetTexture", "planetTextureScale", "planetRange"]
   };
   const cameraDefaults = { yaw: 0, pitch: 17, fov: 52 };
   const cameraRanges = { yaw: [0, 359, 1], pitch: [-89, 89, 1], fov: [24, 95, 0.5] };
-  const objectTypes = Object.freeze({ aurora: "极光", planet: "行星" });
+  const objectTypes = Object.freeze({ aurora: "极光", "sine-aurora": "正弦极光", planet: "行星" });
   const names = { ...objectTypes, group: "组" };
-  const objectId = /^(aurora|planet|group)-([1-9]\d{0,14})$/;
+  const objectId = /^(aurora|sine-aurora|planet|group)-([1-9]\d{0,14})$/;
   const rangeKeys = Object.freeze({ aurora: "auroraRange", stars: "starRange", planet: "planetRange" });
   const displayName = (name, fallback) => (typeof name === "string" && name.trim()) || fallback;
   const wrapYaw = yaw => ((yaw % 360) + 360) % 360;
@@ -42,7 +43,7 @@
   }
 
   function restore(saved, legacySettings) {
-    const grouped = saved?.version === 3;
+    const grouped = saved?.version === 3 || saved?.version === 4;
     const current = grouped || saved?.version === 2;
     const savedNodes = current || saved?.version === 1 ? [...objects(saved.root)] : [];
     const savedObjects = new Map(savedNodes.map(node => [node.id, node]));
@@ -54,7 +55,7 @@
     const stars = layer("stars-1", "stars", "星空");
     const children = current ? [] : [sky, stars, layer("aurora-1", "aurora", objectTypes.aurora),
       layer("planet-1", "planet", objectTypes.planet)];
-    const nextIds = { aurora: 2, planet: 2, group: 1 };
+    const nextIds = { aurora: 2, "sine-aurora": 1, planet: 2, group: 1 };
     if (current) {
       for (const type of Object.keys(nextIds)) {
         const next = saved.nextIds?.[type];
@@ -91,9 +92,9 @@
       children.unshift(...[sky, stars].filter(node => !seen.has(node.id)));
     }
     const rendering = { id: "rendering", type: "group", name: "渲染对象", children };
-    const firstAurora = [...objects(rendering)].find(node => node.type === "aurora");
+    const firstAurora = [...objects(rendering)].find(node => SkyAurora.isType(node.type));
     return {
-      version: 3, nextIds,
+      version: 4, nextIds,
       root: {
         id: "scene", type: "group", name: "天空场景", children: [
           rendering,
