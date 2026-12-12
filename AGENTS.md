@@ -2,6 +2,15 @@
 
 本项目是面向 Minecraft 1.20.1、Forge 47.x 和 Java 17 的离线天空编辑器。`dist/` 是当前直接维护的源码，入口为 [`dist/index.html`](dist/index.html)。使用方法和 Forge 接入步骤见 [`README.md`](README.md)。
 
+## 文档索引
+
+| 文档 | 职责 |
+| --- | --- |
+| [架构规范](document/rule/program/架构规范.md) | 模块边界、场景数据契约、WebGL 与 Forge 的联动要求 |
+| [天空功能实现任务书](doc/天空功能实现任务书.md) | 功能交付阶段、待实现事项与验收标准 |
+
+模块边界、场景结构或导出链路变更时，同步更新架构规范。
+
 ## 项目技能
 
 | 技能 | 何时使用 |
