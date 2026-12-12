@@ -4,7 +4,7 @@
   const fields = {
     sky: ["zenith", "horizon", "nadir"],
     stars: ["stars", "starColor", "count", "brightness", "size", "twinkle", "seed", "starRange"],
-    aurora: ["aurora", "gradient", "auroraCount", "lowerSoftness", "upperSoftness", "curtainDensity", "streakDensity",
+    aurora: ["aurora", "gradient", "noiseType", "auroraCount", "lowerSoftness", "upperSoftness", "curtainDensity", "streakDensity",
       "gapDensity", "gapDepth", "opacity", "ribbons", "horizontalStretch", "verticalStretch", "wave", "speed",
       "auroraRange"],
     planet: ["planet", "planetTexture", "planetRange"]

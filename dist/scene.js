@@ -5,7 +5,7 @@
   const stop = (at, color) => ({ at, color });
   const defaults = Object.freeze({
     aurora: true, gradient: [stop(0, "#14e48f"), stop(32, "#199c9f"), stop(100, "#34489d")],
-    auroraCount: 1, lowerSoftness: 0.14, upperSoftness: 0.83, curtainDensity: 1,
+    noiseType: "signed", auroraCount: 1, lowerSoftness: 0.14, upperSoftness: 0.83, curtainDensity: 1,
     streakDensity: 16, gapDensity: 8, gapDepth: 0.48,
     opacity: 0.87, ribbons: 2, horizontalStretch: 1, verticalStretch: 1, wave: 0.72, speed: 0.55,
     stars: true, starColor: "#dceaff", count: 1800, brightness: 0.86, size: 0.10, twinkle: 0.48, seed: 2024,
@@ -56,6 +56,9 @@
     const normalized = Object.fromEntries(Object.entries(defaults).map(([key, initial]) => {
       const value = settings[key];
       if (key === "gradient") return [key, normalizeGradient(settings)];
+      if (key === "noiseType") {
+        return [key, typeof value === "string" && Object.hasOwn(SkyAurora.noiseTypes, value) ? value : initial];
+      }
       if (key === "planetTexture") return [key, SkyPlanet.normalizeTexture(value)];
       if (typeof initial === "boolean" && typeof value === "boolean") return [key, value];
       if (typeof initial === "string" && isColor(value)) {

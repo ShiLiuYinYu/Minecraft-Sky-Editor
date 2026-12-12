@@ -531,7 +531,13 @@
 
     const controls = element("div", "controls");
     if (type === "aurora") {
-      controls.append(gradientEditor(node));
+      const noiseLabel = element("label", "number-field", "噪声类型");
+      const noiseType = element("select");
+      for (const [value, label] of Object.entries(SkyAurora.noiseTypes)) noiseType.add(new Option(label, value));
+      noiseType.value = node.properties.noiseType;
+      noiseType.addEventListener("change", () => change("noiseType", noiseType.value));
+      noiseLabel.append(noiseType);
+      controls.append(noiseLabel, gradientEditor(node));
       for (const section of group.sections) {
         const details = element("details", "control-section");
         const fields = element("div", "controls section-fields");
