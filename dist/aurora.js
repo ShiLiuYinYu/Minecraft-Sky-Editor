@@ -8,28 +8,58 @@
   const layerRise = 0.20;
   const layerFall = 0.13;
   const layerScale = 0.73;
+  const defaultSweep = 144;
+  const defaultHeight = 30;
+  const defaultAltitude = 10;
+  const noiseTypes = Object.freeze({ signed: "有符号噪声", legacy: "旧版正弦波" });
   const parameters = {
-    Orientation: "vec4",
+    Orientation: "vec4", PatternScale: "vec2", OverheadNorth: "vec2",
     RangeAxis: "vec3", RangeNorth: "vec3", RangeEast: "vec3",
-    Texture: "vec4",
+    Texture: "vec4", CurtainDensity: "float", NoiseType: "int",
     Light: "vec3",
     Layers: "vec2",
     Gradient: "vec4[6]"
   };
 
-  function values(settings) {
+  function pathLimits(settings) {
+    const excursion = 10.65 * settings.wave + 2.5 * (settings.ribbons - 1);
+    const { DEG } = SkyRange;
+    return [-excursion * DEG, (defaultHeight * settings.verticalStretch + excursion) * DEG];
+  }
+
+  function values(settings, path) {
     const gradient = settings.gradient.map(({ at, color }) => [
       ...[1, 3, 5].map(offset => parseInt(color.slice(offset, offset + 2), 16) / 255), at / 100
     ]);
     while (gradient.length < MAX_STOPS) gradient.push(gradient.at(-1));
+    const { DEG } = SkyRange;
+    const config = {
+      Texture: [settings.wave, settings.streakDensity, settings.gapDensity, settings.gapDepth],
+      CurtainDensity: settings.curtainDensity,
+      Light: [settings.opacity, settings.lowerSoftness, settings.upperSoftness],
+      Layers: [settings.auroraCount ?? 1, settings.ribbons],
+      Gradient: gradient
+    };
+    if (path) {
+      const { segments, length } = SkyAuroraPath.geometry(settings.auroraPath);
+      return {
+        ...config,
+        PatternScale: [Math.max(length / 2, 0.001), defaultHeight * DEG * settings.verticalStretch],
+        PathCount: segments.length,
+        PathLimits: pathLimits(settings),
+        PathPoints: [...segments.map(({ a, start }) => [...a, start]), [...segments.at(-1).b, length]]
+      };
+    }
     const { axis, north, east, start, sweep, inner, outer } = SkyRange.region(settings.auroraRange);
+    const { yaw, roll } = settings.auroraRange;
+    const bearing = (yaw + roll) * DEG + start + sweep / 2;
     return {
       Orientation: [start + sweep / 2, sweep / 2, inner, outer],
+      PatternScale: [defaultSweep / 2 * DEG * settings.horizontalStretch, defaultHeight * DEG * settings.verticalStretch],
+      OverheadNorth: [Math.sin(bearing), -Math.cos(bearing)],
       RangeAxis: axis, RangeNorth: north, RangeEast: east,
-      Texture: [settings.wave, settings.streakDensity, settings.gapDensity, settings.gapDepth],
-      Light: [settings.opacity, settings.lowerSoftness, settings.upperSoftness],
-      Layers: [settings.auroraCount, settings.ribbons],
-      Gradient: gradient
+      ...config,
+      NoiseType: settings.noiseType === "legacy" ? 1 : 0,
     };
   }
 
@@ -43,9 +73,9 @@
     const oldAngle = (key, fallback, min, max) => Number.isFinite(settings[key])
       ? SkyRange.clamp(Math.round(settings[key]), min, max) : fallback;
     const center = oldAngle("azimuth", 0, -180, 180);
-    const sweep = oldAngle("span", 144, 25, 300);
-    const altitude = oldAngle("altitude", 10, -6, 50);
-    const height = oldAngle("height", 30, 4, 45);
+    const sweep = oldAngle("span", defaultSweep, 25, 300);
+    const altitude = oldAngle("altitude", defaultAltitude, -6, 50);
+    const height = oldAngle("height", defaultHeight, 4, 45);
     const [low, high] = curtainLimits(settings.ribbons);
     return {
       ...SkyRange.sphere, start: SkyRange.wrap(center - sweep / 2 + 180, 360) - 180, sweep,
@@ -59,22 +89,35 @@
       SkyRange.region(settings.auroraRange, 360 * index / settings.auroraCount));
   }
 
-  function fragment(settings) {
-    let declarations = `uniform vec4 Orientation, Texture;
-uniform vec3 Light, RangeAxis, RangeNorth, RangeEast;
-uniform vec2 Layers;
-uniform vec4 Gradient[${MAX_STOPS}];`;
-    if (settings) {
-      const config = values(settings);
-      const literal = number => number.toFixed(8);
-      const vector = parts => `vec${parts.length}(${parts.map(literal).join(", ")})`;
-      declarations = Object.entries(parameters).map(([name, type]) => {
-        if (name === "Gradient") {
-          return `const vec4 Gradient[${MAX_STOPS}] = ${type}(${config.Gradient.map(vector).join(", ")});`;
-        }
-        return `const ${type} ${name} = ${vector(config[name])};`;
-      }).join("\n");
-    }
+  function pathFromRange(settings) {
+    const area = SkyRange.region(settings.auroraRange);
+    if (area.outer <= area.inner) return [];
+    const distance = SkyRange.clamp((90 - defaultAltitude) * SkyRange.DEG, area.inner, area.outer);
+    const count = Math.min(SkyAuroraPath.maxPoints, Math.max(2, Math.ceil(area.sweep / (35 * SkyRange.DEG)) + 1));
+    const points = Array.from({ length: count }, (_, i) =>
+      SkyRange.angles(SkyRange.point(area, area.start + i * area.sweep / (count - 1), distance)));
+    return SkyAuroraPath.normalize(points, []);
+  }
+
+  function parameterTypes(path, segmentCount = SkyAuroraPath.maxSegments) {
+    if (!path) return parameters;
+    const { PatternScale, Texture, CurtainDensity, Light, Layers, Gradient } = parameters;
+    return { PatternScale, Texture, CurtainDensity, Light, Layers, Gradient, PathCount: "int",
+      PathLimits: "vec2", PathPoints: `vec4[${segmentCount + 1}]` };
+  }
+
+  function fragment(settings, path = Boolean(settings?.auroraPath && !settings.auroraRange)) {
+    const config = settings && values(settings, path);
+    const literal = number => number.toFixed(8);
+    const vector = parts => `vec${parts.length}(${parts.map(literal).join(", ")})`;
+    const declarations = Object.entries(parameterTypes(path, config?.PathCount)).map(([name, type]) => {
+      const [base, count] = type.split("[");
+      const declaration = `${base} ${name}${count ? "[" + count : ""}`;
+      if (!config) return `uniform ${declaration};`;
+      const value = count ? `${type}(${config[name].map(vector).join(", ")})`
+        : type === "int" ? config[name] : type === "float" ? literal(config[name]) : vector(config[name]);
+      return `const ${declaration} = ${value};`;
+    }).join("\n");
 
     return `
 ${declarations}
@@ -126,9 +169,131 @@ vec3 colorAtHeight(float height) {
     return Gradient[${MAX_STOPS - 1}].rgb;
 }
 
-vec3 curtain(vec2 p, vec2 seed, float jitter, bool closed) {
-    float taper = closed ? 1.0 : 1.0 - smoothstep(0.69, 1.0, abs(p.x));
-    if (taper <= 0.0 || p.y < -0.92 || p.y > ${curtainTop}) return vec3(0.0);
+float legacyRandom(uint seed, uint cycle, uint channel) {
+    uint hash = seed * 0x9e3779b1u ^ cycle * 0x85ebca6bu ^ channel * 0xc2b2ae35u;
+    hash = (hash ^ (hash >> 16u)) * 0x7feb352du;
+    hash = (hash ^ (hash >> 15u)) * 0x846ca68bu;
+    return float((hash ^ (hash >> 16u)) >> 8u) / 16777216.0;
+}
+
+float legacyStreakLight(float u, int group, int layer) {
+    int count = int(Texture.y);
+    if (count == 0) return 0.86;
+    float widthScale = inversesqrt(1.0 + 0.055 * float(count - 1));
+    float highlight = 0.0;
+    for (int index = 0; index < count; index++) {
+        uint seed = uint(1 + group * 1201 + layer * 197 + index);
+        float clock = AuroraTime / mix(2.1, 5.0, legacyRandom(seed, 0u, 0u)) + legacyRandom(seed, 0u, 1u);
+        uint cycle = uint(int(floor(clock)));
+        float age = fract(clock);
+        float envelope = smoothstep(0.06, 0.30, age) * (1.0 - smoothstep(0.63, 0.93, age));
+        if (envelope <= 0.0) continue;
+        float drift = (legacyRandom(seed, cycle, 6u) - 0.5) * 0.07;
+        float center = mix(0.025, 0.975, legacyRandom(seed, cycle, 2u)) + (age - 0.5) * drift;
+        float width = mix(0.015, 0.055, legacyRandom(seed, cycle, 3u)) * widthScale;
+        float distance = abs(fract(u - center + 0.5) - 0.5);
+        highlight += mix(0.55, 1.0, legacyRandom(seed, cycle, 4u)) * envelope * (1.0 - smoothstep(0.0, width, distance));
+    }
+    return 0.77 + 0.56 * min(1.0, highlight);
+}
+
+float legacyHeight(float u, float elevation, float layerOffset, float variation) {
+    float angle = TAU * (0.5 + (u - 0.5) * CurtainDensity);
+    float fold = 6.7 * sin(angle + AuroraTime * 0.48 + variation)
+               + 2.7 * sin(angle * 2.65 - AuroraTime * 0.63 + variation * 1.4)
+               + 1.25 * sin(angle * 5.3 + AuroraTime * 0.86 + variation);
+    float base = 5.0 * layerOffset + Texture.x * fold;
+    float loft = ${defaultHeight.toFixed(1)} * (0.82 + 0.18 * sin(TAU * 1.6 * u + variation - AuroraTime * 0.25));
+    return (elevation - base) / loft;
+}
+
+vec3 legacyGroupLight(float offset, float height, int group, int layerCount) {
+    vec3 light = vec3(0.0);
+    float elevation = height * ${defaultHeight.toFixed(1)};
+    for (int layer = layerCount - 1; layer >= 0; layer--) {
+        float layerOffset = float(layer) - (Layers.y - 1.0) * 0.5;
+        float variation = float(group) * 1.37 + float(layer) * 0.95;
+        float u = 0.5 + (offset - radians(8.0) * layerOffset) / (2.0 * PatternScale.x);
+${path ? "" : `
+        float column = u;
+        // Reverse the height-dependent lean from the original curtain mesh.
+        for (int i = 0; i < 2; i++) {
+            float rise = clamp(legacyHeight(u, elevation, layerOffset, variation), 0.0, 1.0);
+            float lean = Texture.x * radians(3.5 * sin(TAU * 2.0 * u + variation)
+                                          + 1.4 * sin(AuroraTime * 0.45 + 3.0 * u));
+            u = column - rise * lean / (2.0 * PatternScale.x);
+        }
+`}
+        float rise = legacyHeight(u, elevation, layerOffset, variation);
+        if (rise < 0.0 || rise > 1.0) continue;
+        float lower = Light.y > 0.0 ? smoothstep(0.0, Light.y * 0.55, rise) : 1.0;
+        float upper = Light.z > 0.0 ? smoothstep(0.0, Light.z * 0.75, 1.0 - rise) : 1.0;
+        float ridge = (rise - 0.23) * 3.8;
+        float alpha = lower * upper * (0.52 + 0.48 * exp(-ridge * ridge));
+        float flow = 0.80 + 0.20 * sin(TAU * 2.15 * u + variation - AuroraTime * 0.74);
+        float gaps = 1.0;
+        if (Texture.z > 0.0 && Texture.w > 0.0) {
+            float bend = min(2.0, Texture.z * 0.40) * sin(TAU * 2.3 * u + variation);
+            float wave = cos(TAU * Texture.z * u + bend - AuroraTime * 0.55 + variation * 1.28);
+            gaps -= Texture.w * smoothstep(0.15, 0.90, wave);
+        }
+        alpha *= (layer == 0 ? 0.74 : 0.49) * legacyStreakLight(u, group, layer) * flow * gaps;
+        light = mix(light, colorAtHeight(rise), alpha);
+    }
+    return light;
+}
+
+${path ? `
+float crossBearing(vec2 a, vec2 b) {
+    return a.x * b.y - a.y * b.x;
+}
+
+vec3 aurora(vec3 direction) {
+    vec3 ray = normalize(direction);
+    float horizontal = length(ray.xz);
+    if (horizontal <= 1e-7) return vec3(0.0);
+    vec2 bearing = ray.xz / horizontal;
+    float pitch = atan(ray.y, horizontal);
+    float span = 2.0 * PatternScale.x;
+    float endFade = min(0.22, 0.16 * span);
+    const float edgeWidth = ${literal(SkyAuroraPath.edgeWidth)};
+    vec3 light = vec3(0.0);
+    // A vertical column keeps its horizontal bearing. A folded path can cross that meridian more than once.
+    vec4 previous = PathPoints[0];
+    float from = crossBearing(bearing, previous.xz);
+    for (int i = 0; i < PathCount; i++) {
+        vec4 a = previous;
+        vec4 next = PathPoints[i + 1];
+        float to = crossBearing(bearing, next.xz);
+        float start = from;
+        previous = next;
+        from = to;
+        // Use a narrow feather for almost edge-on spans whose projected width would vanish.
+        bool crossing = (start < 0.0) != (to < 0.0);
+        float width = edgeWidth * dot(a.xz, next.xz);
+        if (!crossing && abs(crossBearing(a.xz, next.xz)) >= width) continue;
+        float t = crossing ? start / (start - to) : 0.5;
+        vec3 base = mix(a.xyz, next.xyz, t);
+        float forward = dot(bearing, base.xz);
+        if (forward <= 1e-7) continue;
+        float distance = pitch - atan(base.y, length(base.xz));
+        if (distance < PathLimits.x || distance > PathLimits.y) continue;
+        float travel = a.w + atan(length(cross(a.xyz, base)), dot(a.xyz, base));
+        float fade = smoothstep(0.0, endFade, min(travel, span - travel));
+        if (!crossing) fade *= 1.0 - smoothstep(0.0, edgeWidth * forward, abs(crossBearing(bearing, base.xz)));
+        if (fade <= 0.0) continue;
+        light = max(light, legacyGroupLight(travel - PatternScale.x, distance / PatternScale.y, 0, int(Layers.y)) * fade);
+    }
+    return light * Light.x;
+}
+` : `
+vec2 overheadPoint(vec2 slope, float rise, float thickness) {
+    // The same horizontal footprint emits at every world height along a curtain.
+    return slope * (1.0 + 0.75 * thickness * rise);
+}
+
+vec3 curtain(vec2 p, float overheadScale, vec2 seed, float jitter, bool overhead) {
+    if (!overhead && (p.y < -0.92 || p.y > ${curtainTop})) return vec3(0.0);
 
     float flow = AuroraTime * 0.074;
     float detail = 1.0;
@@ -149,20 +314,28 @@ vec3 curtain(vec2 p, vec2 seed, float jitter, bool closed) {
         float sampleAt = (float(i) + jitter) / float(SAMPLE_COUNT);
         float rise = mix(sampleAt, sampleAt * sampleAt, 0.55);
         float stepWeight = mix(1.0, 2.0 * sampleAt, 0.55);
-        float baseY = p.y - 1.18 * rise;
+        float baseY = overhead ? 0.0 : p.y - 1.18 * rise;
         float lowerWidth = Light.y * 0.47;
         float lower = lowerWidth > 0.0 ? smoothstep(${curtainBottom}, ${curtainBottom} + lowerWidth, baseY) : step(${curtainBottom}, baseY);
         float upper = 1.0 - smoothstep(0.35, 0.85, baseY);
+        if (overhead && lowerWidth > 0.0) lower = smoothstep(0.0, lowerWidth, rise);
         if (lower * upper <= 0.0) {
             adjacentSample = false;
             continue;
         }
 
+        float patternY = baseY;
         float perspective = 1.0 / max(0.76, 1.82 + baseY * 0.83);
-        vec2 q = vec2(p.x * 3.55, baseY + 0.42) * perspective;
-        float warp = sin(q.x * 2.4 + baseY * 2.8 + seed.x + flow * 1.6);
+        vec2 q = vec2(p.x * 3.55, patternY + 0.42) * perspective;
+        if (overhead) {
+            q = overheadPoint(p, rise, overheadScale) * 4.0 + vec2(0.62, 0.38);
+            patternY = q.y;
+        }
+        float warp = sin(q.x * 2.4 + patternY * 2.8 + seed.x + flow * 1.6);
         q += vec2(warp * 0.14, (warp * 0.18 + baseY * 0.52)) * Texture.x;
-        float streak = foldedNoise(q + seed, flow);
+        vec2 noisePoint = overhead ? q * vec2(0.9, 0.74) * CurtainDensity : vec2(q.x * CurtainDensity, q.y);
+        float noise = foldedNoise(noisePoint + seed, flow);
+        float streak = overhead ? noise + 0.38 * sin(q.y * 1.8 * CurtainDensity + seed.x) : noise;
         float width = 0.045 + rise * 0.062;
         // Widen sub-sample ridges as the noise changes between samples, conserving their energy.
         float footprint = adjacentSample ? abs(streak - previousStreak) * 0.48 : 0.0;
@@ -170,23 +343,44 @@ vec3 curtain(vec2 p, vec2 seed, float jitter, bool closed) {
         float ridge = exp(-pow(abs(streak) / filteredWidth, 1.35)) * width / filteredWidth;
         previousStreak = streak;
         adjacentSample = true;
-        float fade = exp(-rise * 3.5);
+        float fade = exp(-rise * (overhead ? 1.9 : 3.5));
         if (Light.z > 0.0) fade *= 1.0 - smoothstep(1.0 - Light.z * 0.4, 1.0, rise);
         light += colorAtHeight(rise) * (ridge * fade * stepWeight * lower * upper);
     }
-    return light * (taper * detail * 0.59);
+    return light * (detail * 0.59);
 }
 
 vec3 aurora(vec3 direction) {
     vec3 ray = normalize(direction);
-    float axial = clamp(dot(ray, RangeAxis), -1.0, 1.0);
-    if (abs(axial) >= 1.0) return vec3(0.0);
-    float distanceFromAxis = acos(axial);
-    if (Orientation.w <= Orientation.z || distanceFromAxis < Orientation.z || distanceFromAxis > Orientation.w)
-        return vec3(0.0);
-    float azimuth = atan(dot(ray, RangeEast), dot(ray, RangeNorth));
+    vec2 radial = vec2(dot(ray, RangeNorth), dot(ray, RangeEast));
+    float radialLength = length(radial);
+    float axisProjection = dot(ray, RangeAxis);
+    float distanceFromAxis = atan(radialLength, axisProjection);
+    float radialSpan = Orientation.w - Orientation.z;
+    if (radialSpan <= 0.0) return vec3(0.0);
+    float innerMargin = distanceFromAxis - Orientation.z;
+    float outerMargin = Orientation.w - distanceFromAxis;
+    if (min(innerMargin, outerMargin) < 0.0) return vec3(0.0);
+
+    bool closed = Orientation.y >= TAU * 0.5;
+    float oppositeEdge = TAU * 0.5 - Orientation.w;
+    // Vary the fade width with stationary spherical noise so bright curtains dissolve along the edge.
+    float edgeScale = NoiseType == 1 ? 1.0
+        : 1.0 + 0.40 * signedNoise(vec3(radial, axisProjection) * 12.0 + vec3(13.6, 7.2, 4.1));
+    float radialFalloff = min(0.24, 0.30 * radialSpan) * edgeScale;
+    // Fade narrower rings around each pole as the corresponding edge contracts to a point.
+    float innerFalloff = min(radialFalloff, 2.0 * Orientation.z);
+    float outerFalloff = min(radialFalloff, 2.0 * oppositeEdge);
+    float innerFade = innerFalloff > 0.0
+        ? smoothstep(0.0, innerFalloff, innerMargin) : 1.0;
+    float outerFade = outerFalloff > 0.0
+        ? smoothstep(0.0, outerFalloff, outerMargin) : 1.0;
+    float radialFade = min(innerFade, outerFade);
+    if (radialFade <= 0.0) return vec3(0.0);
+    float middleRadius = sin(0.5 * (Orientation.z + Orientation.w));
+    float sideFalloff = min(0.31, 0.38 * middleRadius * sin(min(Orientation.y, TAU * 0.25))) * edgeScale;
+    float azimuth = radialLength < 1e-7 ? 0.0 : atan(radial.y, radial.x);
     float groupWidth = TAU / Layers.x;
-    float relative = azimuth - Orientation.x;
     int groups = int(Layers.x);
     int layerCount = int(Layers.y);
     float last = Layers.y - 1.0;
@@ -194,52 +388,105 @@ vec3 aurora(vec3 direction) {
     float lastOffset = firstOffset + min(last, 1.0) * ${layerRise.toFixed(2)} - max(0.0, last - 1.0) * ${layerFall};
     float lower = min(firstOffset, lastOffset) + ${layerScale} * ${curtainBottom};
     float upper = firstOffset + min(last, 1.0) * ${layerRise.toFixed(2)} + ${layerScale} * ${curtainTop};
-    float height = mix(lower, upper, (Orientation.w - distanceFromAxis) / (Orientation.w - Orientation.z));
-    bool closed = Orientation.y >= TAU * 0.5;
+    // Measure curtain height from a fixed angle so the range clips the field without resizing it.
+    float baseAngle = radians(${(90 - defaultAltitude).toFixed(1)});
+    float height = (baseAngle - distanceFromAxis) / PatternScale.y;
+    const float bandSpacing = 1.7;
+    // Keep the regular curtain outside the poles. Close to a pole, crossfade
+    // light from a local chart, avoiding interpolation across wrapped bearings.
+    const float poleRadius = 0.55;
+    float poleDistance = min(distanceFromAxis, TAU * 0.5 - distanceFromAxis);
+    float poleBlend = 1.0 - smoothstep(0.5 * poleRadius, poleRadius, poleDistance);
+    float overheadBlend = smoothstep(0.80, 0.97, ray.y);
+    float overheadScale = PatternScale.y / ${(defaultHeight * Math.PI / 180).toFixed(8)};
+    vec2 raySlope = ray.xz / max(ray.y, 0.80);
     uvec2 pixel = uvec2(gl_FragCoord.xy);
     uint hash = (pixel.x * 0x9e3779b1u) ^ (pixel.y * 0x85ebca77u);
     hash = (hash ^ (hash >> 16u)) * 0x7feb352du;
     float jitter = float((hash ^ (hash >> 15u)) >> 8u) / 16777216.0;
-    vec3 light = vec3(0.0);
+    vec3 transmittance = vec3(1.0);
     for (int group = 0; group < groups; group++) {
-        float offset = relative - float(group) * groupWidth;
-        offset = mod(offset + TAU * 0.5, TAU) - TAU * 0.5;
-        float x = offset / Orientation.y;
-        if (!closed && abs(x) >= 1.0) continue;
-        for (int layer = 0; layer < layerCount; layer++) {
-            float index = float(layer);
-            float y = (height - ${layerBase} - min(index, 1.0) * ${layerRise.toFixed(2)} + max(0.0, index - 1.0) * ${layerFall}) / ${layerScale};
-            vec2 seed = vec2(2.18, 4.27) + float(group) * vec2(4.77, 3.67) + index * vec2(3.23, 2.13);
-            float strength = layer == 0 ? 1.0 : 0.41 / sqrt(index);
-            vec3 sampleLight = curtain(vec2(x, y), seed, jitter, closed);
-            if (closed && x < -0.8) {
-                vec3 acrossSeam = curtain(vec2(x + 2.0, y), seed, jitter, true);
-                sampleLight = mix(acrossSeam, sampleLight, smoothstep(-1.0, -0.8, x));
-            }
-            light += sampleLight * strength;
+        float groupAngle = float(group) * groupWidth;
+        float heading = Orientation.x + groupAngle;
+        float offset = mod(azimuth - heading + TAU * 0.5, TAU) - TAU * 0.5;
+        float bearingMargin = Orientation.y - abs(offset);
+        if (!closed && bearingMargin <= 0.0) continue;
+        // The sine of the distance to the side arc goes to zero where the sides meet at a pole.
+        float sideMargin = radialLength * sin(min(bearingMargin, TAU * 0.25));
+        float sideFade = closed ? 1.0 : smoothstep(0.0, sideFalloff, sideMargin);
+        if (sideFade <= 0.0) continue;
+        float seam = closed ? 1.0 - smoothstep(-TAU * 0.5, -TAU * 0.4, offset) : 0.0;
+        if (NoiseType == 1) {
+            vec3 legacy = legacyGroupLight(offset, height, group, layerCount);
+            if (seam > 0.0) legacy = mix(legacy, legacyGroupLight(offset + TAU, height, group, layerCount), seam);
+            // The legacy curtains stop short of the poles, where the bearing becomes undefined.
+            float poleFade = smoothstep(0.0, radians(3.0), poleDistance);
+            transmittance *= 1.0 - legacy * (sideFade * poleFade);
+            continue;
         }
+        vec3 groupLight = vec3(0.0);
+        vec2 local = vec2(0.0);
+        if (poleBlend > 0.0 && overheadBlend < 1.0) {
+            vec2 forward = vec2(cos(heading), sin(heading));
+            float side = dot(radial, vec2(-forward.y, forward.x));
+            float across = dot(radial, forward);
+            float poleHeight = distanceFromAxis < TAU * 0.25 ? 0.43 : 0.32;
+            local = vec2(side / PatternScale.x, mix(lower, upper, poleHeight) + across * 0.60 / PatternScale.y);
+        }
+        vec2 ground = vec2(0.0);
+        if (overheadBlend > 0.0) {
+            vec2 east = vec2(-OverheadNorth.y, OverheadNorth.x);
+            vec2 north = OverheadNorth * cos(groupAngle) + east * sin(groupAngle);
+            ground = vec2(dot(raySlope, vec2(-north.y, north.x)), dot(raySlope, north)) / PatternScale.x;
+        }
+        vec4 weights = vec4((1.0 - overheadBlend) * vec3((1.0 - poleBlend) * vec2(1.0 - seam, seam), poleBlend), overheadBlend);
+        int chartCount = overheadBlend > 0.0 ? 4 : (poleBlend > 0.0 ? 3 : (seam > 0.0 ? 2 : 1));
+        for (int chart = 0; chart < chartCount; chart++) {
+            if (weights[chart] <= 0.0) continue;
+            bool overheadChart = chart == 3;
+            bool localChart = chart == 2;
+            vec2 coordinates = localChart ? local : vec2((offset + float(chart) * TAU) / PatternScale.x, height);
+            // Each band has its own folds. Sample the adjacent band where their envelopes overlap.
+            float band = overheadChart ? 0.0 : floor((coordinates.y - lower) / bandSpacing);
+            float bandHeight = coordinates.y - band * bandSpacing;
+            int bandCount = !overheadChart && bandHeight + bandSpacing < upper ? 2 : 1;
+            for (int neighbor = 0; neighbor < bandCount; neighbor++) {
+                float bandIndex = band - float(neighbor);
+                float sampleHeight = bandHeight + float(neighbor) * bandSpacing;
+                vec2 bandSeed = vec2(2.18, 4.27) + float(group) * vec2(4.77, 3.67) + bandIndex * vec2(8.37, 6.71);
+                for (int layer = 0; layer < layerCount; layer++) {
+                    float index = float(layer);
+                    float layerOffset = ${layerBase} + min(index, 1.0) * ${layerRise.toFixed(2)} - max(0.0, index - 1.0) * ${layerFall};
+                    vec2 seed = bandSeed + index * vec2(3.23, 2.13);
+                    float strength = layer == 0 ? 1.0 : 0.41 / sqrt(index);
+                    vec2 p = overheadChart ? ground * (1.0 + 0.16 * index)
+                                          : vec2(coordinates.x, (sampleHeight - layerOffset) / ${layerScale});
+                    groupLight += curtain(p, overheadScale, seed, jitter, overheadChart) * (strength * weights[chart]);
+                }
+            }
+        }
+        transmittance *= mix(vec3(1.0), exp(-groupLight), sideFade);
     }
-    float poleFade = 1.0 - smoothstep(0.995, 1.0, abs(axial));
-    return (1.0 - exp(-light)) * (Light.x * poleFade);
+    return (1.0 - transmittance) * (Light.x * radialFade);
 }
+`}
 `;
   }
 
-  function bind(gl, program) {
-    const locations = Object.fromEntries(Object.keys(parameters).map(name =>
-      [name, gl.getUniformLocation(program, name === "Gradient" ? "Gradient[0]" : name)]));
+  function bind(gl, program, path = false) {
+    const setters = { vec4: "uniform4fv", vec3: "uniform3fv", vec2: "uniform2fv", float: "uniform1f", int: "uniform1i" };
+    const bindings = Object.entries(parameterTypes(path)).map(([name, type]) => {
+      const [base, count] = type.split("[");
+      return { name, setter: setters[base], array: Boolean(count),
+        location: gl.getUniformLocation(program, count ? name + "[0]" : name) };
+    });
     const timeUniform = gl.getUniformLocation(program, "AuroraTime");
     return {
       settings(settings) {
-        const config = values(settings);
-        gl.uniform4fv(locations.Orientation, config.Orientation);
-        gl.uniform3fv(locations.RangeAxis, config.RangeAxis);
-        gl.uniform3fv(locations.RangeNorth, config.RangeNorth);
-        gl.uniform3fv(locations.RangeEast, config.RangeEast);
-        gl.uniform4fv(locations.Texture, config.Texture);
-        gl.uniform3fv(locations.Light, config.Light);
-        gl.uniform2fv(locations.Layers, config.Layers);
-        gl.uniform4fv(locations.Gradient, config.Gradient.flat());
+        const config = values(settings, path);
+        for (const { name, setter, array, location } of bindings) {
+          gl[setter](location, array ? config[name].flat() : config[name]);
+        }
       },
       time(seconds) {
         gl.uniform1f(timeUniform, seconds);
@@ -247,5 +494,7 @@ vec3 aurora(vec3 direction) {
     };
   }
 
-  globalThis.SkyAurora = Object.freeze({ fragment, bind, legacyRange, regions, maxStops: MAX_STOPS });
+  const isType = type => type === "aurora" || type === "sine-aurora";
+  globalThis.SkyAurora = Object.freeze({ fragment, bind, legacyRange, regions, pathFromRange, pathLimits,
+    isType, noiseTypes, maxStops: MAX_STOPS });
 })();

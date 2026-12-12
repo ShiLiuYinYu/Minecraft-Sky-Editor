@@ -35,15 +35,19 @@
     return Uint8Array.from(atob(texture.slice(pngPrefix.length)), character => character.charCodeAt(0));
   }
 
-  function vertices(range) {
+  function vertices(range, textureScale = 1) {
     const area = SkyRange.region(range);
     return Array.from({ length: rings + 1 }, (_, row) => {
       const fraction = row / rings;
       return Array.from({ length: slices + 1 }, (_, slice) => {
         const angle = SkyRange.TAU * slice / slices;
-        const direction = SkyRange.point(area, angle, area.outer * fraction, radius);
-        const u = 0.5 + Math.sin(angle) * fraction * 0.5;
-        const v = 0.5 + Math.cos(angle) * fraction * 0.5;
+        const x = Math.sin(angle);
+        const y = Math.cos(angle);
+        // Clip the disk mesh to the scaled image square so the sampler never stretches edge pixels.
+        const radial = fraction * Math.min(1, textureScale / Math.max(Math.abs(x), Math.abs(y)));
+        const direction = SkyRange.point(area, angle, area.outer * radial, radius);
+        const u = 0.5 + x * radial * 0.5 / textureScale;
+        const v = 0.5 + y * radial * 0.5 / textureScale;
         return [...direction, u, v, 0, 1];
       });
     });

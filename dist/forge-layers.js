@@ -237,15 +237,18 @@ final class PlanetLayer implements SkyLayer {
     private final ResourceLocation texture;
     private final Vertex[][] disk = new Vertex[RINGS + 1][SLICES + 1];
 
-    PlanetLayer(String textureId, Region range) {
+    PlanetLayer(String textureId, Region range, double textureScale) {
         texture = Objects.requireNonNull(ResourceLocation.tryParse(textureId));
         for (int row = 0; row <= RINGS; row++) {
             double fraction = (double) row / RINGS;
             for (int slice = 0; slice <= SLICES; slice++) {
                 double angle = SkyMesh.TAU * slice / SLICES;
-                Point point = range.at(angle, range.outer() * fraction, ${SkyPlanet.radius});
-                disk[row][slice] = new Vertex(point, (float) (0.5 + Math.sin(angle) * fraction * 0.5),
-                        (float) (0.5 + Math.cos(angle) * fraction * 0.5));
+                double x = Math.sin(angle);
+                double y = Math.cos(angle);
+                double radial = fraction * Math.min(1.0, textureScale / Math.max(Math.abs(x), Math.abs(y)));
+                Point point = range.at(angle, range.outer() * radial, ${SkyPlanet.radius});
+                disk[row][slice] = new Vertex(point, (float) (0.5 + x * radial * 0.5 / textureScale),
+                        (float) (0.5 + y * radial * 0.5 / textureScale));
             }
         }
     }
