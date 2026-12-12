@@ -10,6 +10,7 @@
   const layerScale = 0.73;
   const defaultSweep = 144;
   const defaultHeight = 30;
+  const defaultAltitude = 10;
   const parameters = {
     Orientation: "vec4", PatternScale: "vec2", OverheadNorth: "vec2",
     RangeAxis: "vec3", RangeNorth: "vec3", RangeEast: "vec3",
@@ -52,7 +53,7 @@
       ? SkyRange.clamp(Math.round(settings[key]), min, max) : fallback;
     const center = oldAngle("azimuth", 0, -180, 180);
     const sweep = oldAngle("span", defaultSweep, 25, 300);
-    const altitude = oldAngle("altitude", 10, -6, 50);
+    const altitude = oldAngle("altitude", defaultAltitude, -6, 50);
     const height = oldAngle("height", defaultHeight, 4, 45);
     const [low, high] = curtainLimits(settings.ribbons);
     return {
@@ -141,7 +142,7 @@ vec2 overheadPoint(vec2 slope, float rise, float thickness) {
     return slope * (1.0 + 0.75 * thickness * rise);
 }
 
-vec3 curtain(vec2 p, float verticalScale, vec2 seed, float jitter, bool overhead) {
+vec3 curtain(vec2 p, float overheadScale, vec2 seed, float jitter, bool overhead) {
     if (!overhead && (p.y < -0.92 || p.y > ${curtainTop})) return vec3(0.0);
 
     float flow = AuroraTime * 0.074;
@@ -173,11 +174,11 @@ vec3 curtain(vec2 p, float verticalScale, vec2 seed, float jitter, bool overhead
             continue;
         }
 
-        float patternY = baseY * verticalScale;
+        float patternY = baseY;
         float perspective = 1.0 / max(0.76, 1.82 + baseY * 0.83);
         vec2 q = vec2(p.x * 3.55, patternY + 0.42) * perspective;
         if (overhead) {
-            q = overheadPoint(p, rise, verticalScale) * 4.0 + vec2(0.62, 0.38);
+            q = overheadPoint(p, rise, overheadScale) * 4.0 + vec2(0.62, 0.38);
             patternY = q.y;
         }
         float warp = sin(q.x * 2.4 + patternY * 2.8 + seed.x + flow * 1.6);
@@ -203,21 +204,30 @@ vec3 aurora(vec3 direction) {
     vec3 ray = normalize(direction);
     vec2 radial = vec2(dot(ray, RangeNorth), dot(ray, RangeEast));
     float radialLength = length(radial);
-    float distanceFromAxis = atan(radialLength, dot(ray, RangeAxis));
+    float axisProjection = dot(ray, RangeAxis);
+    float distanceFromAxis = atan(radialLength, axisProjection);
     float radialSpan = Orientation.w - Orientation.z;
     if (radialSpan <= 0.0) return vec3(0.0);
+    float innerMargin = distanceFromAxis - Orientation.z;
+    float outerMargin = Orientation.w - distanceFromAxis;
+    if (min(innerMargin, outerMargin) < 0.0) return vec3(0.0);
+
     bool closed = Orientation.y >= TAU * 0.5;
     float oppositeEdge = TAU * 0.5 - Orientation.w;
-    float heightFraction = (Orientation.w - distanceFromAxis) / radialSpan;
-    // When a closed edge contracts to a point, its falloff contracts with it.
-    float innerFalloff = closed ? min(radialSpan, 2.0 * Orientation.z) : radialSpan;
-    float outerFalloff = closed ? min(radialSpan, 2.0 * oppositeEdge) : radialSpan;
+    // Vary the fade width with stationary spherical noise so bright curtains dissolve along the edge.
+    float edgeScale = 1.0 + 0.40 * signedNoise(vec3(radial, axisProjection) * 12.0 + vec3(13.6, 7.2, 4.1));
+    float radialFalloff = min(0.24, 0.30 * radialSpan) * edgeScale;
+    // Fade narrower rings around each pole as the corresponding edge contracts to a point.
+    float innerFalloff = min(radialFalloff, 2.0 * Orientation.z);
+    float outerFalloff = min(radialFalloff, 2.0 * oppositeEdge);
     float innerFade = innerFalloff > 0.0
-        ? smoothstep(0.02, 0.12, (distanceFromAxis - Orientation.z) / innerFalloff) : 1.0;
+        ? smoothstep(0.0, innerFalloff, innerMargin) : 1.0;
     float outerFade = outerFalloff > 0.0
-        ? smoothstep(0.02, 0.12, (Orientation.w - distanceFromAxis) / outerFalloff) : 1.0;
+        ? smoothstep(0.0, outerFalloff, outerMargin) : 1.0;
     float radialFade = min(innerFade, outerFade);
     if (radialFade <= 0.0) return vec3(0.0);
+    float middleRadius = sin(0.5 * (Orientation.z + Orientation.w));
+    float sideFalloff = min(0.31, 0.38 * middleRadius * sin(min(Orientation.y, TAU * 0.25))) * edgeScale;
     float azimuth = radialLength < 1e-7 ? 0.0 : atan(radial.y, radial.x);
     float groupWidth = TAU / Layers.x;
     int groups = int(Layers.x);
@@ -227,18 +237,15 @@ vec3 aurora(vec3 direction) {
     float lastOffset = firstOffset + min(last, 1.0) * ${layerRise.toFixed(2)} - max(0.0, last - 1.0) * ${layerFall};
     float lower = min(firstOffset, lastOffset) + ${layerScale} * ${curtainBottom};
     float upper = firstOffset + min(last, 1.0) * ${layerRise.toFixed(2)} + ${layerScale} * ${curtainTop};
+    // Measure curtain height from a fixed angle so the range clips the field without resizing it.
+    float baseAngle = radians(${(90 - defaultAltitude).toFixed(1)});
+    float height = (baseAngle - distanceFromAxis) / PatternScale.y;
+    const float bandSpacing = 1.7;
     // Keep the regular curtain outside the poles. Close to a pole, crossfade
     // light from a local chart, avoiding interpolation across wrapped bearings.
-    float poleRadius = min(0.95, 0.78 * radialSpan);
+    const float poleRadius = 0.55;
     float poleDistance = min(distanceFromAxis, TAU * 0.5 - distanceFromAxis);
     float poleBlend = 1.0 - smoothstep(0.5 * poleRadius, poleRadius, poleDistance);
-    float profileRadius = min(0.42, 0.45 * radialSpan);
-    float profileStart = 0.16 * (1.0 - smoothstep(0.0, profileRadius, oppositeEdge));
-    float profileEnd = 0.72 + 0.28 * smoothstep(0.0, profileRadius, Orientation.z);
-    float height = mix(lower, upper, mix(profileStart, profileEnd, heightFraction));
-    float verticalScale = radialSpan / ((upper - lower) * (profileEnd - profileStart) * PatternScale.y);
-    float localSlope = 0.5;
-    float localVerticalScale = 1.0 / ((upper - lower) * localSlope * PatternScale.y);
     float overheadBlend = smoothstep(0.80, 0.97, ray.y);
     float overheadScale = PatternScale.y / ${(defaultHeight * Math.PI / 180).toFixed(8)};
     vec2 raySlope = ray.xz / max(ray.y, 0.80);
@@ -246,20 +253,25 @@ vec3 aurora(vec3 direction) {
     uint hash = (pixel.x * 0x9e3779b1u) ^ (pixel.y * 0x85ebca77u);
     hash = (hash ^ (hash >> 16u)) * 0x7feb352du;
     float jitter = float((hash ^ (hash >> 15u)) >> 8u) / 16777216.0;
-    vec3 light = vec3(0.0);
+    vec3 transmittance = vec3(1.0);
     for (int group = 0; group < groups; group++) {
         float groupAngle = float(group) * groupWidth;
         float heading = Orientation.x + groupAngle;
         float offset = mod(azimuth - heading + TAU * 0.5, TAU) - TAU * 0.5;
-        float edgeFade = closed ? 1.0 : smoothstep(0.02, 0.18, 1.0 - abs(offset) / Orientation.y);
-        if (edgeFade <= 0.0) continue;
+        float bearingMargin = Orientation.y - abs(offset);
+        if (!closed && bearingMargin <= 0.0) continue;
+        // The sine of the distance to the side arc goes to zero where the sides meet at a pole.
+        float sideMargin = radialLength * sin(min(bearingMargin, TAU * 0.25));
+        float sideFade = closed ? 1.0 : smoothstep(0.0, sideFalloff, sideMargin);
+        if (sideFade <= 0.0) continue;
+        vec3 groupLight = vec3(0.0);
         vec2 local = vec2(0.0);
         if (poleBlend > 0.0 && overheadBlend < 1.0) {
             vec2 forward = vec2(cos(heading), sin(heading));
             float side = dot(radial, vec2(-forward.y, forward.x));
             float across = dot(radial, forward);
             float poleHeight = distanceFromAxis < TAU * 0.25 ? 0.43 : 0.32;
-            local = vec2(side / PatternScale.x, mix(lower, upper, poleHeight + across * localSlope));
+            local = vec2(side / PatternScale.x, mix(lower, upper, poleHeight) + across * 0.60 / PatternScale.y);
         }
         vec2 ground = vec2(0.0);
         if (overheadBlend > 0.0) {
@@ -275,19 +287,28 @@ vec3 aurora(vec3 direction) {
             bool overheadChart = chart == 3;
             bool localChart = chart == 2;
             vec2 coordinates = localChart ? local : vec2((offset + float(chart) * TAU) / PatternScale.x, height);
-            float scale = overheadChart ? overheadScale : (localChart ? localVerticalScale : verticalScale);
-            for (int layer = 0; layer < layerCount; layer++) {
-                float index = float(layer);
-                float layerOffset = ${layerBase} + min(index, 1.0) * ${layerRise.toFixed(2)} - max(0.0, index - 1.0) * ${layerFall};
-                vec2 seed = vec2(2.18, 4.27) + float(group) * vec2(4.77, 3.67) + index * vec2(3.23, 2.13);
-                float strength = layer == 0 ? 1.0 : 0.41 / sqrt(index);
-                vec2 p = overheadChart ? ground * (1.0 + 0.16 * index)
-                                      : vec2(coordinates.x, (coordinates.y - layerOffset) / ${layerScale});
-                light += curtain(p, scale, seed, jitter, overheadChart) * (strength * edgeFade * weights[chart]);
+            // Each band has its own folds. Sample the adjacent band where their envelopes overlap.
+            float band = overheadChart ? 0.0 : floor((coordinates.y - lower) / bandSpacing);
+            float bandHeight = coordinates.y - band * bandSpacing;
+            int bandCount = !overheadChart && bandHeight + bandSpacing < upper ? 2 : 1;
+            for (int neighbor = 0; neighbor < bandCount; neighbor++) {
+                float bandIndex = band - float(neighbor);
+                float sampleHeight = bandHeight + float(neighbor) * bandSpacing;
+                vec2 bandSeed = vec2(2.18, 4.27) + float(group) * vec2(4.77, 3.67) + bandIndex * vec2(8.37, 6.71);
+                for (int layer = 0; layer < layerCount; layer++) {
+                    float index = float(layer);
+                    float layerOffset = ${layerBase} + min(index, 1.0) * ${layerRise.toFixed(2)} - max(0.0, index - 1.0) * ${layerFall};
+                    vec2 seed = bandSeed + index * vec2(3.23, 2.13);
+                    float strength = layer == 0 ? 1.0 : 0.41 / sqrt(index);
+                    vec2 p = overheadChart ? ground * (1.0 + 0.16 * index)
+                                          : vec2(coordinates.x, (sampleHeight - layerOffset) / ${layerScale});
+                    groupLight += curtain(p, overheadScale, seed, jitter, overheadChart) * (strength * weights[chart]);
+                }
             }
         }
+        transmittance *= mix(vec3(1.0), exp(-groupLight), sideFade);
     }
-    return (1.0 - exp(-light)) * (Light.x * radialFade);
+    return (1.0 - transmittance) * (Light.x * radialFade);
 }
 `;
   }
