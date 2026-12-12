@@ -101,7 +101,11 @@ ${hasAurora ? `    @SubscribeEvent
         RenderSystem.enableBlend();
         try {
             Matrix4f view = poseStack.last().pose();
-            double time = (ticks + (double) partialTick) / 20.0;
+            var dimension = level.dimensionType();
+            long worldDayTime = level.getDayTime();
+            int dayTick = Math.floorMod(dimension.fixedTime().orElse(worldDayTime), ${SkyDaylight.ticksPerDay});
+            SkyLayer.FrameTime time = new SkyLayer.FrameTime(
+                    (ticks + (double) partialTick) / ${SkyDaylight.ticksPerSecond}.0, dayTick, dimension.timeOfDay(worldDayTime));
             BufferBuilder buffer = Tesselator.getInstance().getBuilder();
             for (SkyLayer layer : LAYERS) {
                 layer.render(buffer, view, time);
@@ -128,7 +132,9 @@ import com.mojang.blaze3d.vertex.BufferBuilder;
 import org.joml.Matrix4f;
 
 interface SkyLayer {
-    void render(BufferBuilder buffer, Matrix4f view, double time);
+    record FrameTime(double animationSeconds, int dayTick, float skyAngle) {}
+
+    void render(BufferBuilder buffer, Matrix4f view, FrameTime time);
 }
 `;
   }
@@ -181,6 +187,8 @@ void main() {
 \`\`\`
 
 场景类中的 LAYERS 列表按编辑器中的顺序创建图层。极光实例的着色器位于 \`src/main/resources/assets/${modId}/shaders/core/sky_workshop/\`，以对象 ID 命名。${hasPlanet ? "行星实例使用 textures/sky_workshop/ 下以对象 ID 命名的 PNG 贴图。" : ""}
+
+天空罩使用编辑器设置的天顶、地平线和天底颜色。图层收到的昼夜时间来自当前维度，设置了 \`fixed_time\` 的维度使用该固定时刻。
 
 接入已有模组时，合并各效果、场景类和 assets 下的资源，并让导出时的 Mod ID 与实际模组一致。将目标维度类型 JSON 的 effects 字段设为 \`${effectsId}\`。
 `,

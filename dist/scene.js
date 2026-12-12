@@ -582,12 +582,12 @@
     let skyKey;
     let starsKey;
     let lastStars;
-    let lastTime;
+    let lastAnimationSeconds;
     let boundsProperties = [];
     let frustumView;
     let frustumAspect;
 
-    return (layers, view, time, { playerView, playerAspect, showTerrain, showSkybox, showBounds, selection, planetImages, editPath }) => {
+    return (layers, view, { animationSeconds }, { playerView, playerAspect, showTerrain, showSkybox, showBounds, selection, planetImages, editPath }) => {
       const ratio = Math.min(window.devicePixelRatio || 1, 2);
       const width = Math.max(1, Math.round(canvas.clientWidth * ratio));
       const height = Math.max(1, Math.round(canvas.clientHeight * ratio));
@@ -624,11 +624,11 @@
         starsKey = starOptions;
         stars = starField(starSettings);
       }
-      if (lastStars !== starSettings || (lastTime !== time && starSettings.twinkle > 0)) {
-        drawStars(starMesh, stars, starSettings, time);
+      if (lastStars !== starSettings || (lastAnimationSeconds !== animationSeconds && starSettings.twinkle > 0)) {
+        drawStars(starMesh, stars, starSettings, animationSeconds);
         upload(starMesh, starBuffer, gl.DYNAMIC_DRAW);
         lastStars = starSettings;
-        lastTime = time;
+        lastAnimationSeconds = animationSeconds;
       }
       for (const [id, resource] of planets) {
         if (planetImages.get(id)) continue;
@@ -657,7 +657,7 @@
             effect.uniforms.settings(properties);
             effect.settings = properties;
           }
-          effect.uniforms.time(time * properties.speed);
+          effect.uniforms.time(animationSeconds * properties.speed);
           gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ZERO, gl.ONE);
           draw(skyMesh, skyBuffer);
           gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
