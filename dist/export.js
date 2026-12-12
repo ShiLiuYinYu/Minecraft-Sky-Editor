@@ -318,7 +318,7 @@ public final class SkyWorkshopMod {}
       } else if (type === "planet" && properties.planet && properties.planetTexture) {
         const texture = "textures/" + effectsFolder + id + ".png";
         files[assets + texture] = SkyPlanet.pngBytes(properties.planetTexture);
-        instances.push(`new PlanetLayer("${modId}:${texture}", ${ForgeSkyLayers.region(properties.planetRange)})`);
+        instances.push(`new PlanetLayer("${modId}:${texture}", ${ForgeSkyLayers.region(properties.planetRange)}, ${properties.planetTextureScale ?? 1})`);
       }
     }
     const source = scene(packageName, className, modId, effectsId, instances, hasAurora, hasPlanet);

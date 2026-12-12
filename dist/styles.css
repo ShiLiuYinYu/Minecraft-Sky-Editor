@@ -108,6 +108,14 @@ svg { width: 16px; height: 16px; display: block; }
 .tree-row { display: flex; align-items: center; gap: 6px; min-height: 33px; padding: 4px 6px; border: 1px solid transparent; border-radius: 5px; color: #d0dbd7; font-size: 13px; cursor: pointer; }
 .tree-row:hover { background: #222c2b; }
 .tree-row svg { width: 15px; height: 15px; flex: none; color: #8cb3aa; }
+.tree-row[draggable="true"] { cursor: grab; }
+.tree-row[data-drop="before"] { border-top-color: var(--accent); }
+.tree-row[data-drop="after"] { border-bottom-color: var(--accent); }
+.tree-row[data-drop="inside"] { outline: 1px solid var(--accent); outline-offset: -1px; }
+.tree-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-row.preview-hidden .tree-label { color: #93a09a; }
+.tree-row .tree-visibility { width: 24px; height: 24px; flex: none; background: transparent; border-color: transparent; }
+.tree-row .tree-visibility:hover { background: #37423e; }
 .tree-row [data-icon="aurora"] svg { color: #ffca78; }
 .tree-row [data-icon="stars"] svg { color: #bdc8ff; }
 .tree-row [data-icon="sky"] svg { color: #9edff1; }
@@ -117,11 +125,13 @@ svg { width: 16px; height: 16px; display: block; }
 .tree-node[aria-expanded="false"] > .tree-children { display: none; }
 .tree-node[aria-expanded="true"] > .tree-row .tree-arrow { rotate: 90deg; }
 .tree-arrow, .tree-indent { width: 14px; flex: none; }
-.tree-arrow { display: grid; place-items: center; }
+.tree-arrow { display: grid; place-items: center; cursor: pointer; }
 .tree-arrow svg { width: 12px; height: 12px; }
 .tree-add { margin-left: auto; width: 24px; height: 24px; flex: none; font-size: 18px; line-height: 1; }
-.tree-add-choices:not([hidden]) { display: flex; flex-wrap: wrap; gap: 5px; padding: 4px 6px 6px 25px; }
+.tree-add-choices:not([hidden]) { display: flex; flex-wrap: wrap; gap: 5px; padding: 4px 6px 6px 16px; }
 .tree-add-choices .button { min-height: 28px; padding: 0 8px; font-size: 13px; }
+.tree-name-field { flex: 1 0 100%; min-width: 0; }
+.tree-name-field input { width: 100%; padding: 4px 7px; color: #e7f1ed; background: #15191a; border: 1px solid #3a4343; border-radius: 5px; }
 .presets { flex: none; padding: 10px 8px 8px; border-top: 1px solid var(--line); }
 .presets h3 { font-size: 12px; margin: 0 5px 7px; color: #c1ceca; }
 .preset-list { display: grid; gap: 4px; }

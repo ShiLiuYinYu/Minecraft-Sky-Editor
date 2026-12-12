@@ -7,12 +7,15 @@
     aurora: ["aurora", "gradient", "noiseType", "auroraCount", "lowerSoftness", "upperSoftness", "curtainDensity", "streakDensity",
       "gapDensity", "gapDepth", "opacity", "ribbons", "horizontalStretch", "verticalStretch", "wave", "speed",
       "auroraRange"],
-    planet: ["planet", "planetTexture", "planetRange"]
+    planet: ["planet", "planetTexture", "planetTextureScale", "planetRange"]
   };
   const cameraDefaults = { yaw: 0, pitch: 17, fov: 52 };
   const cameraRanges = { yaw: [0, 359, 1], pitch: [-89, 89, 1], fov: [24, 95, 0.5] };
   const objectTypes = Object.freeze({ aurora: "极光", planet: "行星" });
-  const objectId = /^(aurora|planet)-([1-9]\d{0,14})$/;
+  const names = { ...objectTypes, group: "组" };
+  const objectId = /^(aurora|planet|group)-([1-9]\d{0,14})$/;
+  const rangeKeys = Object.freeze({ aurora: "auroraRange", stars: "starRange", planet: "planetRange" });
+  const displayName = (name, fallback) => (typeof name === "string" && name.trim()) || fallback;
   const wrapYaw = yaw => ((yaw % 360) + 360) % 360;
 
   function normalizeCamera(properties, defaultYaw = 0) {
@@ -39,46 +42,61 @@
   }
 
   function restore(saved, legacySettings) {
-    const current = saved?.version === 2;
+    const grouped = saved?.version === 3;
+    const current = grouped || saved?.version === 2;
     const savedNodes = current || saved?.version === 1 ? [...objects(saved.root)] : [];
     const savedObjects = new Map(savedNodes.map(node => [node.id, node]));
     const layer = (id, type, name, node = savedObjects.get(id)) => ({
-      id, type, name: typeof node?.name === "string" && node.name ? node.name : name,
+      id, type, name: displayName(node?.name, name), previewVisible: node?.previewVisible !== false,
       properties: propertiesFor(type, SkyScene.normalize({ ...legacySettings, ...node?.properties }))
     });
     const sky = layer("sky-1", "sky", "天空罩");
     const stars = layer("stars-1", "stars", "星空");
     const children = current ? [] : [sky, stars, layer("aurora-1", "aurora", objectTypes.aurora),
       layer("planet-1", "planet", objectTypes.planet)];
-    const nextIds = { aurora: 2, planet: 2 };
+    const nextIds = { aurora: 2, planet: 2, group: 1 };
     if (current) {
       for (const type of Object.keys(nextIds)) {
         const next = saved.nextIds?.[type];
         if (Number.isSafeInteger(next) && next > 0 && next < 1e15) nextIds[type] = next;
       }
       const seen = new Set();
-      for (const node of savedNodes) {
+      function restoreNode(node, siblings, allowGroup) {
+        if (!node) return;
         const { id, type } = node;
-        if (seen.has(id)) continue;
-        if (id === sky.id && type === sky.type) children.push(sky);
-        else if (id === stars.id && type === stars.type) children.push(stars);
+        if (seen.has(id)) return;
+        if (id === sky.id && type === sky.type) siblings.push(sky);
+        else if (id === stars.id && type === stars.type) siblings.push(stars);
         else {
           const match = typeof id === "string" && id.match(objectId);
-          if (!match || match[1] !== type) continue;
+          if (!match || match[1] !== type || (type === "group" && !allowGroup)) return;
           const number = Number(match[2]);
-          children.push(layer(id, type, objectTypes[type] + " " + number, node));
+          const name = names[type] + " " + number;
           nextIds[type] = Math.max(nextIds[type], number + 1);
+          if (type === "group") {
+            seen.add(id);
+            const members = [];
+            for (const member of objects(node)) restoreNode(member, members, false);
+            siblings.push({ id, type, name: displayName(node.name, name), children: members });
+          } else {
+            siblings.push(layer(id, type, name, node));
+          }
         }
         seen.add(id);
       }
+      const rootChildren = saved.root?.children;
+      const savedRendering = grouped && Array.isArray(rootChildren) && rootChildren.find(node => node?.id === "rendering");
+      const nodes = Array.isArray(savedRendering?.children) ? savedRendering.children : savedNodes;
+      for (const node of nodes) restoreNode(node, children, grouped);
       children.unshift(...[sky, stars].filter(node => !seen.has(node.id)));
     }
-    const firstAurora = children.find(node => node.type === "aurora");
+    const rendering = { id: "rendering", type: "group", name: "渲染对象", children };
+    const firstAurora = [...objects(rendering)].find(node => node.type === "aurora");
     return {
-      version: 2, nextIds,
+      version: 3, nextIds,
       root: {
         id: "scene", type: "group", name: "天空场景", children: [
-          { id: "rendering", type: "group", name: "渲染对象", children },
+          rendering,
           { id: "camera-1", type: "camera", name: "玩家镜头",
             properties: normalizeCamera(savedObjects.get("camera-1")?.properties,
               firstAurora ? SkyScene.auroraFacing(firstAurora.properties) : cameraDefaults.yaw) }
@@ -87,17 +105,51 @@
     };
   }
 
-  function addObject(scene, type) {
+  function addObject(scene, type, name) {
     const number = scene.nextIds[type]++;
-    const node = {
-      id: type + "-" + number, type, name: objectTypes[type] + " " + number,
-      properties: propertiesFor(type, SkyScene.normalize({ [type]: true }))
-    };
+    const node = { id: type + "-" + number, type, name: displayName(name, names[type] + " " + number) };
+    if (type === "group") node.children = [];
+    else {
+      node.previewVisible = true;
+      node.properties = propertiesFor(type, SkyScene.normalize({ [type]: true }));
+    }
     scene.root.children[0].children.push(node);
     return node;
   }
 
+  function siblingsOf(rendering, node) {
+    if (rendering.children.includes(node)) return rendering.children;
+    return rendering.children.find(group => group.children?.includes(node))?.children;
+  }
+
+  function dropLocation(rendering, node, target, placement) {
+    if (node === target) return null;
+    const siblings = placement === "inside" ? target.children : siblingsOf(rendering, target);
+    if (!siblings || (node.type === "group" && siblings !== rendering.children)) return null;
+    const index = placement === "inside" ? siblings.length : siblings.indexOf(target) + Number(placement === "after");
+    return { siblings, index };
+  }
+
+  function moveObject(rendering, node, target, placement) {
+    const source = siblingsOf(rendering, node);
+    const destination = dropLocation(rendering, node, target, placement);
+    if (!source || !destination) return false;
+    const index = source.indexOf(node);
+    const { siblings } = destination;
+    const insertAt = destination.index - Number(source === siblings && index < destination.index);
+    if (source === siblings && index === insertAt) return false;
+    source.splice(index, 1);
+    siblings.splice(insertAt, 0, node);
+    return true;
+  }
+
+  function removeObject(rendering, node) {
+    const siblings = siblingsOf(rendering, node);
+    siblings.splice(siblings.indexOf(node), 1, ...(node.children ?? []));
+  }
+
   globalThis.SkySceneDocument = Object.freeze({
-    restore, objects, addObject, objectTypes, propertiesFor, normalizeCamera, cameraDefaults, cameraRanges
+    restore, objects, addObject, dropLocation, moveObject, removeObject, objectTypes, rangeKeys, propertiesFor,
+    normalizeCamera, cameraDefaults, cameraRanges
   });
 })();

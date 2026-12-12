@@ -23,6 +23,12 @@
     }
   };
   const shortcuts = { KeyV: "select", KeyG: "move", KeyR: "rotate", KeyT: "scale" };
+  const groupTools = { move: [] };
+
+  function availableTools(node) {
+    if (node?.type === "group" && node.children.some(child => SkySceneDocument.rangeKeys[child.type])) return groupTools;
+    return transforms[node?.type];
+  }
 
   function create({ viewport, canvas, onSelect, read, write, ranges, redraw }) {
     const buttons = [...viewport.querySelectorAll("[data-tool]")];
@@ -96,7 +102,7 @@
 
     function setTool(next) {
       tool = next;
-      const available = transforms[selected?.type];
+      const available = availableTools(selected);
       if (tool !== "select" && !available?.[tool]) tool = "select";
       for (const button of buttons) {
         const name = button.dataset.tool;
@@ -129,13 +135,14 @@
     viewport.addEventListener("keydown", event => {
       const next = shortcuts[event.code] ?? shortcuts["Key" + event.key.toUpperCase()];
       if (!next || event.altKey || event.ctrlKey || event.metaKey) return;
-      if (next !== "select" && !transforms[selected?.type]?.[next]) return;
+      if (next !== "select" && !availableTools(selected)?.[next]) return;
       event.preventDefault();
       if (tool !== next) setTool(next);
     });
 
     return {
       select, layout, refreshHandles,
+      get tool() { return tool; },
       planetDrag(clientX, clientY) {
         if (selected?.type !== "planet" || !["move", "scale"].includes(tool)) return null;
         const { left, top } = canvas.getBoundingClientRect();
