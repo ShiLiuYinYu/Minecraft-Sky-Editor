@@ -10,6 +10,7 @@
   <script defer src="aurora-path.js"></script>
   <script defer src="aurora.js"></script>
   <script defer src="planet.js"></script>
+  <script defer src="daylight.js"></script>
   <script defer src="scene.js"></script>
   <script defer src="scene-document.js"></script>
   <script defer src="scene-tools.js"></script>
@@ -30,9 +31,26 @@
     <section class="workbar" aria-labelledby="title">
       <h1 id="title">天空渲染编辑器</h1>
       <div class="actions">
+        <select id="preview-mode" class="button subtle" aria-label="预览模式">
+          <option value="">标准预览</option>
+          <option value="#preview-lite">轻量预览</option>
+          <option value="#preview-off">关闭预览</option>
+        </select>
         <button id="reset-layout" class="button subtle" type="button"><span data-icon="layout"></span>重置布局</button>
         <button id="reset" class="button subtle" type="button"><span data-icon="reset"></span>恢复默认</button>
         <button id="open-export" class="button primary" type="button"><span data-icon="code"></span>导出 Forge 工程</button>
+      </div>
+    </section>
+    <section class="panel daylight" aria-labelledby="daylight-title">
+      <div class="daylight-controls">
+        <h2 id="daylight-title">昼夜时间轴</h2>
+        <button id="daylight-play" class="icon-button" type="button" aria-label="播放昼夜时间轴" title="播放昼夜时间轴"><span data-icon="play"></span></button>
+        <span id="daylight-readout" class="daylight-readout" aria-hidden="true"><span id="daylight-time"></span><span id="daylight-period"></span></span>
+        <div id="daylight-periods" class="daylight-periods" role="group" aria-label="定位到时段"></div>
+      </div>
+      <div class="daylight-ruler">
+        <input id="daylight-position" type="range" min="0" step="1" aria-label="昼夜播放头">
+        <div id="daylight-scale" class="daylight-scale" aria-hidden="true"></div>
       </div>
     </section>
     <section class="workspace" aria-label="天空编辑工作区">
@@ -54,7 +72,7 @@
             <button type="button" class="icon-button dock-handle" data-dock-handle title="拖动交换面板位置" aria-label="移动场景编辑面板"><span data-icon="grip"></span></button>
             <h2 id="preview-title">场景编辑</h2>
             <div class="preview-tools" role="group" aria-label="场景编辑视口工具">
-              <button id="pause" type="button" class="icon-button" aria-label="暂停动画" title="暂停动画" aria-pressed="false"><span data-icon="pause"></span></button>
+              <button id="pause" type="button" class="icon-button" aria-label="暂停效果动画" title="暂停效果动画" aria-pressed="false"><span data-icon="pause"></span></button>
               <button id="home-view" type="button" class="icon-button" aria-label="重置场景镜头" title="重置场景镜头"><span data-icon="home"></span></button>
               <button id="fullscreen-scene" type="button" class="icon-button" aria-label="全屏预览" title="全屏预览" data-fullscreen><span data-icon="expand"></span></button>
             </div>
@@ -116,7 +134,7 @@
         </div>
         <div class="surface">
           <canvas id="player-sky" tabindex="0" aria-label="玩家视角预览" aria-describedby="player-help"></canvas>
-          <span id="live" class="live-pill"><span></span>实时</span>
+          <span id="live" class="live-pill"><span></span>效果实时</span>
           <span id="player-heading" class="heading"></span>
           <div class="render-error" hidden></div>
         </div>

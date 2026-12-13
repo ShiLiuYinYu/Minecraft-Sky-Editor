@@ -34,20 +34,22 @@ final class SkyGradientLayer implements SkyLayer {
     }
 
     @Override
-    public void render(BufferBuilder buffer, Matrix4f view, double time) {
+    public void render(BufferBuilder buffer, Matrix4f view, FrameTime time, float opacity) {
         SkyMesh.beginColor(buffer);
         for (int row = 0; row < SkyMesh.BANDS; row++) {
+            Color lower = colors[row];
+            Color upper = colors[row + 1];
             for (int slice = 0; slice < SkyMesh.SLICES; slice++) {
                 Point a = SkyMesh.DOME[row][slice];
                 Point b = SkyMesh.DOME[row][slice + 1];
                 Point c = SkyMesh.DOME[row + 1][slice + 1];
                 Point d = SkyMesh.DOME[row + 1][slice];
-                SkyMesh.emit(buffer, view, a, colors[row], 1);
-                SkyMesh.emit(buffer, view, b, colors[row], 1);
-                SkyMesh.emit(buffer, view, c, colors[row + 1], 1);
-                SkyMesh.emit(buffer, view, a, colors[row], 1);
-                SkyMesh.emit(buffer, view, c, colors[row + 1], 1);
-                SkyMesh.emit(buffer, view, d, colors[row + 1], 1);
+                SkyMesh.emit(buffer, view, a, lower, 1);
+                SkyMesh.emit(buffer, view, b, lower, 1);
+                SkyMesh.emit(buffer, view, c, upper, 1);
+                SkyMesh.emit(buffer, view, a, lower, 1);
+                SkyMesh.emit(buffer, view, c, upper, 1);
+                SkyMesh.emit(buffer, view, d, upper, 1);
             }
         }
         SkyMesh.draw(buffer);
@@ -108,13 +110,13 @@ final class StarfieldLayer implements SkyLayer {
     }
 
     @Override
-    public void render(BufferBuilder buffer, Matrix4f view, double time) {
+    public void render(BufferBuilder buffer, Matrix4f view, FrameTime time, float opacity) {
         if (stars.length == 0) return;
 
         SkyMesh.beginColor(buffer);
         for (Star star : stars) {
-            double pulse = 0.5 + 0.5 * Math.sin(time * 2.4 + star.phase);
-            double alpha = BRIGHTNESS * star.energy * (1 - TWINKLE * pulse);
+            double pulse = 0.5 + 0.5 * Math.sin(time.animationSeconds() * 2.4 + star.phase);
+            double alpha = BRIGHTNESS * star.energy * (1 - TWINKLE * pulse) * opacity;
             for (int i = 0; i < star.rim.length; i++) {
                 SkyMesh.emit(buffer, view, star.center, COLOR, alpha);
                 SkyMesh.emit(buffer, view, star.rim[i], COLOR, 0);
@@ -180,12 +182,13 @@ final class AuroraLayer implements SkyLayer {
     }
 
     @Override
-    public void render(BufferBuilder buffer, Matrix4f view, double time) {
+    public void render(BufferBuilder buffer, Matrix4f view, FrameTime time, float opacity) {
         ShaderInstance activeShader = shader;
         if (activeShader == null) return;
 
         activeShader.safeGetUniform("AuroraView").set(view);
-        activeShader.safeGetUniform("AuroraTime").set((float) (time * speed));
+        activeShader.safeGetUniform("AuroraTime").set((float) (time.animationSeconds() * speed));
+        activeShader.safeGetUniform("LayerOpacity").set(opacity);
         RenderSystem.setShader(() -> activeShader);
         RenderSystem.blendFuncSeparate(GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ONE,
                 GlStateManager.SourceFactor.ZERO, GlStateManager.DestFactor.ONE);
@@ -254,11 +257,12 @@ final class PlanetLayer implements SkyLayer {
     }
 
     @Override
-    public void render(BufferBuilder buffer, Matrix4f view, double time) {
+    public void render(BufferBuilder buffer, Matrix4f view, FrameTime time, float opacity) {
         int previousTexture = RenderSystem.getShaderTexture(0);
         RenderSystem.setShaderTexture(0, texture);
         RenderSystem.setShader(GameRenderer::getPositionTexShader);
         RenderSystem.defaultBlendFunc();
+        RenderSystem.setShaderColor(1, 1, 1, opacity);
         try {
             buffer.begin(VertexFormat.Mode.TRIANGLES, DefaultVertexFormat.POSITION_TEX);
             for (int row = 0; row < RINGS; row++) {
@@ -278,6 +282,7 @@ final class PlanetLayer implements SkyLayer {
             SkyMesh.draw(buffer);
         } finally {
             RenderSystem.setShaderTexture(0, previousTexture);
+            RenderSystem.setShaderColor(1, 1, 1, 1);
         }
     }
 

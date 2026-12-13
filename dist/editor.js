@@ -165,6 +165,9 @@
   function presetProperties(type, normalized) {
     const properties = SkySceneDocument.propertiesFor(type, normalized);
     delete properties.auroraPath;
+    delete properties.followSky;
+    delete properties.displayPeriod;
+    delete properties.sunriseOffset;
     return properties;
   }
   const presetSignatures = Object.fromEntries(["aurora", "sine-aurora"].map(type => [type,
@@ -209,6 +212,9 @@
   function change(key, value) {
     const normalized = SkyScene.normalize({ ...selectedObject.properties, [key]: value });
     if (selectedObject.type === "sine-aurora") normalized.auroraPath = selectedObject.properties.auroraPath;
+    if (key === "followSky" && !value && normalized.displayPeriod === null) {
+      normalized.displayPeriod = SkyDaylight.defaultDisplayPeriod;
+    }
     selectedObject.properties = SkySceneDocument.propertiesFor(selectedObject.type, normalized);
     updateSettings();
   }
@@ -480,7 +486,8 @@
     number.min = displayValue(min);
     number.max = displayValue(max);
     number.step = displayValue(step);
-    number.setAttribute("aria-label", label + (unit === "%" ? "（百分比）" : unit ? "（度）" : ""));
+    const unitLabel = unit === "%" ? "百分比" : unit === "°" ? "度" : unit;
+    number.setAttribute("aria-label", label + (unitLabel ? `（${unitLabel}）` : ""));
     input.type = "range";
     input.setAttribute("aria-label", label);
     input.min = min;
@@ -619,6 +626,47 @@
     return editor;
   }
 
+  function daylightControls(node) {
+    const controls = element("div", "controls section-fields");
+    const section = element("details", "control-section");
+    section.open = true;
+    section.append(element("summary", "", "昼夜与旋转"), controls);
+
+    const rotation = element("div", "rotation-setting", "随原版天空旋转");
+    const toggle = element("button", "switch");
+    toggle.type = "button";
+    toggle.setAttribute("role", "switch");
+    toggle.setAttribute("aria-label", "随原版天空旋转");
+    toggle.addEventListener("click", () => change("followSky", !node.properties.followSky));
+    rotation.append(toggle);
+
+    const offset = element("div");
+    const reference = element("p", "help");
+    offset.append(slider(["sunriseOffset", "距日出时间", "秒"]), reference);
+
+    const label = element("label", "number-field", "显示时段");
+    const period = element("select");
+    const legacy = new Option("沿用旧场景（全天）", "");
+    legacy.disabled = true;
+    if (node.properties.displayPeriod === null) period.add(legacy);
+    for (const [value, name] of Object.entries(SkyDaylight.displayPeriods)) period.add(new Option(name, value));
+    period.addEventListener("change", () => change("displayPeriod", period.value));
+    label.append(period);
+    controls.append(rotation, offset, label);
+
+    const refresh = () => {
+      toggle.setAttribute("aria-checked", node.properties.followSky);
+      offset.hidden = !node.properties.followSky;
+      const time = SkyDaylight.format(SkyDaylight.referenceTick(node.properties.sunriseOffset));
+      reference.textContent = `负值为日出前。编辑方位对应时间轴 ${time}。`;
+      if (node.properties.displayPeriod !== null) legacy.remove();
+      period.value = node.properties.displayPeriod ?? "";
+    };
+    sliderUpdates.set("daylight", refresh);
+    refresh();
+    return section;
+  }
+
   function drawControls() {
     sliderUpdates.clear();
     if (!selectedObject) {
@@ -668,6 +716,7 @@
     }
 
     const controls = element("div", "controls");
+    if (type !== "sky") controls.append(daylightControls(node));
     if (SkyAurora.isType(type)) {
       const path = type === "sine-aurora";
       if (path) controls.append(pathControls(node));
@@ -1015,7 +1064,23 @@
   let redraw = true;
   let seconds = 0;
   let previousFrame;
-  const renderers = new Map();
+  let lastPreviewDraw = -Infinity;
+  const daylightSlider = $("#daylight-position");
+  const daylightPlay = $("#daylight-play");
+  const daylightTime = $("#daylight-time");
+  const daylightPeriod = $("#daylight-period");
+  let daylightTick = 18000;
+  let daylight = SkyDaylight.sample(daylightTick);
+  let daylightPlayback = null;
+  const previews = new Map();
+  const previewOff = location.hash === "#preview-off";
+  const lightweightPreview = location.hash === "#preview-lite";
+  const previewMode = $("#preview-mode");
+  previewMode.value = previewOff ? "#preview-off" : lightweightPreview ? "#preview-lite" : "";
+  previewMode.addEventListener("change", () => {
+    location.hash = previewMode.value;
+    location.reload();
+  });
   const movementKeys = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE"]);
   const pressedKeys = new Set();
   let fastMove = false;
@@ -1104,14 +1169,82 @@
     const button = $("#pause");
     button.setAttribute("aria-pressed", paused);
     updateIcon(button.firstElementChild, paused ? "play" : "pause");
-    button.title = paused ? "播放动画" : "暂停动画";
+    button.title = paused ? "播放效果动画" : "暂停效果动画";
     button.setAttribute("aria-label", button.title);
     $("#live").classList.toggle("paused", paused);
-    $("#live").lastChild.textContent = paused ? "已暂停" : "实时";
+    $("#live").lastChild.textContent = paused ? "效果暂停" : "效果实时";
   }
+
+  function showDaylightPosition() {
+    daylightSlider.value = daylightTick;
+    const time = SkyDaylight.format(daylightTick);
+    const label = daylight.period.label;
+    if (daylightTime.textContent === time && daylightPeriod.textContent === label) return;
+    daylightTime.textContent = time;
+    daylightPeriod.textContent = label;
+    daylightSlider.setAttribute("aria-valuetext", `${time} · ${label}`);
+  }
+
+  function setDaylightTick(tick) {
+    if (tick === daylightTick) return;
+    daylightTick = tick;
+    daylight = SkyDaylight.sample(tick);
+    showDaylightPosition();
+    redraw = true;
+  }
+
+  function showDaylightPlayback() {
+    updateIcon(daylightPlay.firstElementChild, daylightPlayback ? "pause" : "play");
+    daylightPlay.title = daylightPlayback ? "暂停昼夜时间轴" : "播放昼夜时间轴";
+    daylightPlay.setAttribute("aria-label", daylightPlay.title);
+  }
+
+  function seekDaylight(tick) {
+    daylightPlayback = null;
+    showDaylightPlayback();
+    setDaylightTick(tick);
+  }
+
+  const periodTrack = SkyDaylight.periods.map(({ id, label, start, sample }, index) => {
+    const color = `var(--daylight-${id})`;
+    const button = element("button", "view-option", label);
+    button.type = "button";
+    button.title = `${label} · ${SkyDaylight.format(sample)}`;
+    button.style.setProperty("--period-color", color);
+    button.addEventListener("click", () => seekDaylight(sample));
+    $("#daylight-periods").append(button);
+    const end = SkyDaylight.periods[index + 1]?.start ?? SkyDaylight.ticksPerDay;
+    return `${color} ${start * 100 / SkyDaylight.ticksPerDay}% ${end * 100 / SkyDaylight.ticksPerDay}%`;
+  });
+  daylightSlider.max = SkyDaylight.ticksPerDay;
+  daylightSlider.style.setProperty("--daylight-track", `linear-gradient(90deg, ${periodTrack.join(", ")})`);
+  const daylightScale = $("#daylight-scale");
+  for (let division = 0; division <= 4; division++) {
+    daylightScale.append(element("span", "", SkyDaylight.format(division * SkyDaylight.ticksPerDay / 4)));
+  }
+  showDaylightPosition();
+
+  function advanceDaylight(now) {
+    const elapsedTicks = Math.floor(Math.max(0, now - daylightPlayback.startedAt) * SkyDaylight.ticksPerSecond / 1000);
+    setDaylightTick(SkyDaylight.wrap(daylightPlayback.tick + elapsedTicks));
+  }
+
+  daylightPlay.addEventListener("click", () => {
+    const now = performance.now();
+    if (daylightPlayback) {
+      advanceDaylight(now);
+      daylightPlayback = null;
+    } else {
+      setDaylightTick(SkyDaylight.wrap(daylightTick));
+      daylightPlayback = { tick: daylightTick, startedAt: now };
+    }
+    showDaylightPlayback();
+  });
+  daylightSlider.addEventListener("input", () => seekDaylight(daylightSlider.valueAsNumber));
 
   function animate(now) {
     const elapsed = previousFrame === undefined ? 0 : Math.min((now - previousFrame) / 1000, 0.05);
+    if (daylightPlayback) advanceDaylight(now);
     if (pressedKeys.size && elapsed) {
       const movement = (positive, negative) => Number(pressedKeys.has(positive)) - Number(pressedKeys.has(negative));
       const x = movement("KeyD", "KeyA");
@@ -1120,52 +1253,96 @@
       const length = Math.hypot(x, y, z);
       if (length) translateScene(x, y, z, elapsed * (fastMove ? 128 : 40) / length);
     }
-    const animated = layers.some(({ previewVisible, properties }) => previewVisible &&
+    const sceneRenderer = visibleRenderer(canvas);
+    const playerRenderer = visibleRenderer(playerCanvas);
+    const hasPreview = Boolean(sceneRenderer || playerRenderer);
+    const animated = hasPreview && !paused && layers.some(({ previewVisible, properties }) => previewVisible &&
       ((properties.aurora && properties.opacity > 0 && properties.speed > 0)
       || (properties.stars && properties.count > 0 && properties.brightness > 0 && properties.twinkle > 0)));
-    if (!paused && animated && previousFrame !== undefined) {
+    if (animated && previousFrame !== undefined) {
       seconds += Math.min((now - previousFrame) / 1000, 0.1);
       redraw = true;
     }
     previousFrame = now;
-    if (redraw) {
+    if (redraw && hasPreview && (!lightweightPreview || now - lastPreviewDraw >= 1000 / 30)) {
       const options = {
         playerView, showTerrain, showSkybox, showBounds, planetImages,
         editPath: sceneTools.tool === "path" ? selectedObject.id : null,
         selection: selectedObject ? [...SkySceneDocument.objects(selectedObject)] : [],
         playerAspect: Math.max(1, playerCanvas.clientWidth) / Math.max(1, playerCanvas.clientHeight)
       };
-      const frame = renderers.get(canvas)?.(layers, sceneView, seconds, options);
-      renderers.get(playerCanvas)?.(layers, playerView, seconds, options);
-      sceneTools.layout(frame);
+      const frameTime = { animationSeconds: seconds, daylight };
+      if (sceneRenderer) sceneTools.layout(sceneRenderer(layers, sceneView, frameTime, options));
+      playerRenderer?.(layers, playerView, frameTime, options);
       redraw = false;
+      lastPreviewDraw = now;
     }
     requestAnimationFrame(animate);
   }
 
+  function visibleRenderer(target) {
+    const preview = previews.get(target);
+    return preview?.visible ? preview.render : null;
+  }
+
+  function showPreviewError(preview, message) {
+    preview.render = null;
+    preview.error.textContent = message;
+    preview.error.hidden = false;
+  }
+
+  function startPreview(target, preview) {
+    if (preview.render !== undefined) return;
+    try {
+      const render = SkyScene.createRenderer(target, { lightweight: lightweightPreview });
+      preview.render = (...args) => {
+        try {
+          return render(...args);
+        } catch (error) {
+          console.error("Sky preview draw failed", target.id, error);
+          showPreviewError(preview, "此视口绘制失败。可以切换预览模式重试，或继续在层级中编辑。");
+          return null;
+        }
+      };
+      preview.error.hidden = true;
+    } catch (error) {
+      console.error("Sky preview initialization failed", target.id, error);
+      showPreviewError(preview, "当前浏览器无法启用 WebGL 2 预览。仍可在层级中选择对象并编辑。");
+    }
+  }
+
   const resizeObserver = new ResizeObserver(() => { redraw = true; });
+  const visibilityObserver = new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) {
+      const preview = previews.get(target);
+      preview.visible = isIntersecting;
+      if (isIntersecting) startPreview(target, preview);
+      else if (target === canvas) sceneTools.layout(null);
+      redraw = true;
+    }
+  });
+
   function attachRenderer(target) {
     const error = target.parentElement.querySelector(".render-error");
-    function start() {
-      try {
-        renderers.set(target, SkyScene.createRenderer(target));
-        error.hidden = true;
-        redraw = true;
-      } catch {
-        error.textContent = "当前浏览器无法启用 WebGL 2 预览。仍可在层级中选择对象并编辑。";
-        error.hidden = false;
-      }
+    if (previewOff) {
+      error.textContent = "已关闭 WebGL 预览。仍可在层级中编辑对象并导出 Forge 工程。";
+      error.hidden = false;
+      return;
     }
+    const preview = { error, visible: false, render: undefined };
+    previews.set(target, preview);
     resizeObserver.observe(target);
+    visibilityObserver.observe(target);
     target.addEventListener("webglcontextlost", event => {
       event.preventDefault();
-      renderers.delete(target);
       if (target === canvas) sceneTools.layout(null);
-      error.textContent = "预览暂时中断，正在等待浏览器恢复。";
-      error.hidden = false;
+      showPreviewError(preview, "预览暂时中断，正在等待浏览器恢复。");
     });
-    target.addEventListener("webglcontextrestored", start);
-    start();
+    target.addEventListener("webglcontextrestored", () => {
+      preview.render = undefined;
+      if (preview.visible) startPreview(target, preview);
+      redraw = true;
+    });
   }
 
   function beginGroupDrag(group, x, y, sensitivity) {
