@@ -1065,6 +1065,7 @@
   let seconds = 0;
   let previousFrame;
   let lastPreviewDraw = -Infinity;
+  let previewResizeTimer;
   const daylightSlider = $("#daylight-position");
   const daylightPlay = $("#daylight-play");
   const daylightTime = $("#daylight-time");
@@ -1074,9 +1075,10 @@
   let daylightPlayback = null;
   const previews = new Map();
   const previewOff = location.hash === "#preview-off";
-  const lightweightPreview = location.hash === "#preview-lite";
+  const lightweightPreview = location.hash !== "#preview-standard";
+  const previewFrameInterval = 1000 / (lightweightPreview ? 30 : 60);
   const previewMode = $("#preview-mode");
-  previewMode.value = previewOff ? "#preview-off" : lightweightPreview ? "#preview-lite" : "";
+  previewMode.value = previewOff ? "#preview-off" : lightweightPreview ? "#preview-lite" : "#preview-standard";
   previewMode.addEventListener("change", () => {
     location.hash = previewMode.value;
     location.reload();
@@ -1253,9 +1255,8 @@
       const length = Math.hypot(x, y, z);
       if (length) translateScene(x, y, z, elapsed * (fastMove ? 128 : 40) / length);
     }
-    const sceneRenderer = visibleRenderer(canvas);
-    const playerRenderer = visibleRenderer(playerCanvas);
-    const hasPreview = Boolean(sceneRenderer || playerRenderer);
+    const visiblePreviews = [...previews.values()].filter(preview => preview.visible && preview.renderer);
+    const hasPreview = visiblePreviews.length > 0;
     const animated = hasPreview && !paused && layers.some(({ previewVisible, properties }) => previewVisible &&
       ((properties.aurora && properties.opacity > 0 && properties.speed > 0)
       || (properties.stars && properties.count > 0 && properties.brightness > 0 && properties.twinkle > 0)));
@@ -1264,7 +1265,8 @@
       redraw = true;
     }
     previousFrame = now;
-    if (redraw && hasPreview && (!lightweightPreview || now - lastPreviewDraw >= 1000 / 30)) {
+    if (redraw && hasPreview && now - lastPreviewDraw >= previewFrameInterval - 1 &&
+        visiblePreviews.every(preview => usePreview(preview, "ready"))) {
       const options = {
         playerView, showTerrain, showSkybox, showBounds, planetImages,
         editPath: sceneTools.tool === "path" ? selectedObject.id : null,
@@ -1272,51 +1274,61 @@
         playerAspect: Math.max(1, playerCanvas.clientWidth) / Math.max(1, playerCanvas.clientHeight)
       };
       const frameTime = { animationSeconds: seconds, daylight };
-      if (sceneRenderer) sceneTools.layout(sceneRenderer(layers, sceneView, frameTime, options));
-      playerRenderer?.(layers, playerView, frameTime, options);
+      for (const preview of visiblePreviews) {
+        const editing = preview.target === canvas;
+        const frame = usePreview(preview, "draw", layers, editing ? sceneView : playerView, frameTime,
+          { ...options, settledSize: preview.settledSize });
+        if (editing) sceneTools.layout(frame);
+      }
       redraw = false;
       lastPreviewDraw = now;
     }
     requestAnimationFrame(animate);
   }
 
-  function visibleRenderer(target) {
-    const preview = previews.get(target);
-    return preview?.visible ? preview.render : null;
+  function usePreview(preview, method, ...args) {
+    try {
+      return preview.renderer[method](...args);
+    } catch (error) {
+      console.error("Sky preview failed", preview.target.id, error);
+      showPreviewError(preview, "此视口绘制失败。可以切换预览模式重试，或继续在层级中编辑。");
+      return null;
+    }
   }
 
   function showPreviewError(preview, message) {
-    preview.render = null;
+    preview.renderer = null;
+    if (preview.target === canvas) sceneTools.layout(null);
     preview.error.textContent = message;
     preview.error.hidden = false;
   }
 
-  function startPreview(target, preview) {
-    if (preview.render !== undefined) return;
+  function startPreview(preview) {
+    if (preview.renderer !== undefined) return;
     try {
-      const render = SkyScene.createRenderer(target, { lightweight: lightweightPreview });
-      preview.render = (...args) => {
-        try {
-          return render(...args);
-        } catch (error) {
-          console.error("Sky preview draw failed", target.id, error);
-          showPreviewError(preview, "此视口绘制失败。可以切换预览模式重试，或继续在层级中编辑。");
-          return null;
-        }
-      };
+      preview.renderer = SkyScene.createRenderer(preview.target, { lightweight: lightweightPreview });
       preview.error.hidden = true;
     } catch (error) {
-      console.error("Sky preview initialization failed", target.id, error);
+      console.error("Sky preview initialization failed", preview.target.id, error);
       showPreviewError(preview, "当前浏览器无法启用 WebGL 2 预览。仍可在层级中选择对象并编辑。");
     }
   }
 
-  const resizeObserver = new ResizeObserver(() => { redraw = true; });
+  const resizeObserver = new ResizeObserver(() => {
+    redraw = true;
+    clearTimeout(previewResizeTimer);
+    previewResizeTimer = setTimeout(() => {
+      for (const [target, preview] of previews) {
+        preview.settledSize = [target.clientWidth, target.clientHeight];
+      }
+      redraw = true;
+    }, 120);
+  });
   const visibilityObserver = new IntersectionObserver(entries => {
     for (const { target, isIntersecting } of entries) {
       const preview = previews.get(target);
       preview.visible = isIntersecting;
-      if (isIntersecting) startPreview(target, preview);
+      if (isIntersecting) startPreview(preview);
       else if (target === canvas) sceneTools.layout(null);
       redraw = true;
     }
@@ -1329,18 +1341,17 @@
       error.hidden = false;
       return;
     }
-    const preview = { error, visible: false, render: undefined };
+    const preview = { target, error, visible: false, renderer: undefined };
     previews.set(target, preview);
     resizeObserver.observe(target);
     visibilityObserver.observe(target);
     target.addEventListener("webglcontextlost", event => {
       event.preventDefault();
-      if (target === canvas) sceneTools.layout(null);
-      showPreviewError(preview, "预览暂时中断，正在等待浏览器恢复。");
+      showPreviewError(preview, "正在等待浏览器恢复此视口。可以切换预览模式，或继续在层级中编辑。");
     });
     target.addEventListener("webglcontextrestored", () => {
-      preview.render = undefined;
-      if (preview.visible) startPreview(target, preview);
+      preview.renderer = undefined;
+      if (preview.visible) startPreview(preview);
       redraw = true;
     });
   }

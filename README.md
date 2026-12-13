@@ -2,7 +2,7 @@
 
 面向 Minecraft 1.20.1、Forge 47.x 和 Java 17 的离线天空渲染编辑器。直接打开 `dist/index.html` 即可使用，实时预览需要支持 WebGL 2 的浏览器。
 
-如果 Edge 打开编辑器时反复显示 `STATUS_ACCESS_VIOLATION`，可以在地址末尾加上 `#preview-lite` 后重新加载。[轻量预览](dist/index.html#preview-lite)保留两个视口，降低渲染分辨率和刷新频率。若仍崩溃，可打开[关闭预览](dist/index.html#preview-off)，在同一浏览器中继续编辑并导出原来的场景。编辑器顶部也可切换这三种模式，切换时会重新加载页面。
+编辑器默认使用[轻量预览](dist/index.html#preview-lite)，保留两个视口并降低渲染分辨率和刷新频率。需要更清晰的画面时，可在顶部切换到[标准预览](dist/index.html#preview-standard)。如果浏览器仍反复显示 `STATUS_ACCESS_VIOLATION`，可打开[关闭预览](dist/index.html#preview-off)，在同一浏览器中继续编辑并导出原来的场景。切换预览模式会重新加载页面。
 
 ## 编辑天空
 

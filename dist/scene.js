@@ -503,6 +503,8 @@
   function createRenderer(canvas, { lightweight = false } = {}) {
     const gl = canvas.getContext("webgl2", { alpha: false, antialias: !lightweight, depth: false });
     if (!gl) throw new Error("WebGL 2 unavailable");
+    const maxPixels = lightweight ? 480_000 : 1_000_000;
+    const maxRatio = lightweight ? 1 : 2;
     const vertexSource = `#version 300 es
         layout(location = 0) in vec3 aPosition;
         layout(location = 1) in vec4 aColor;
@@ -630,18 +632,44 @@
     let frustumView;
     let frustumAspect;
 
-    return (layers, view, { animationSeconds, daylight }, { playerView, playerAspect, showTerrain, showSkybox, showBounds, selection, planetImages, editPath }) => {
-      const cssWidth = Math.max(1, canvas.clientWidth);
-      const cssHeight = Math.max(1, canvas.clientHeight);
-      const maxRatio = lightweight ? Math.min(1, Math.sqrt(480_000 / (cssWidth * cssHeight))) : 2;
-      const ratio = Math.min(window.devicePixelRatio || 1, maxRatio);
-      const width = Math.max(1, Math.round(cssWidth * ratio));
-      const height = Math.max(1, Math.round(cssHeight * ratio));
-      if (width !== canvas.width || height !== canvas.height) {
-        canvas.width = width;
-        canvas.height = height;
+    let fence;
+    function ready() {
+      if (gl.isContextLost()) return false;
+      if (!fence) return true;
+      const wait = gl.clientWaitSync(fence, 0, 0);
+      if (wait === gl.TIMEOUT_EXPIRED) return false;
+      gl.deleteSync(fence);
+      fence = null;
+      if (wait === gl.WAIT_FAILED) {
+        if (gl.isContextLost()) return false;
+        throw new Error("WebGL preview frame wait failed");
       }
-      gl.viewport(0, 0, width, height);
+      return true;
+    }
+
+    function finishFrame() {
+      // Coalesce edits while the GPU is still drawing the previous frame.
+      fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      if (fence) gl.flush();
+      else if (!gl.isContextLost()) throw new Error("WebGL preview frame fence failed");
+    }
+
+    let sized = false;
+    function render(layers, view, { animationSeconds, daylight }, options) {
+      const { playerView, playerAspect, showTerrain, showSkybox, showBounds, selection, planetImages, editPath,
+        settledSize } = options;
+      const { clientWidth, clientHeight } = canvas;
+      const cssWidth = Math.max(1, clientWidth);
+      const cssHeight = Math.max(1, clientHeight);
+      if (!sized || (settledSize?.[0] === clientWidth && settledSize[1] === clientHeight)) {
+        const ratio = Math.min(window.devicePixelRatio || 1, maxRatio, Math.sqrt(maxPixels / (cssWidth * cssHeight)));
+        const width = Math.max(1, Math.floor(cssWidth * ratio));
+        const height = Math.max(1, Math.floor(cssHeight * ratio));
+        if (width !== canvas.width) canvas.width = width;
+        if (height !== canvas.height) canvas.height = height;
+        sized = true;
+      }
+      gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
       const aspect = cssWidth / cssHeight;
       const eye = view.position ?? [0, 0, 0];
       const inScene = Boolean(view.position);
@@ -749,6 +777,7 @@
       use(flat);
       if (!inScene) {
         if (showTerrain) draw(hillMesh, hillBuffer);
+        finishFrame();
         return null;
       }
 
@@ -782,9 +811,11 @@
       }
       draw(frustumMesh, frustumBuffer, gl.LINES);
 
+      finishFrame();
       return sceneFrame(visibleLayers, view, aspect, cssHeight, stars, frustumMesh, showSkybox, planetImages,
         daylight, rotations);
-    };
+    }
+    return { ready, draw: render };
   }
 
   globalThis.SkyScene = Object.freeze({ defaults, presets, ranges, maxStops: MAX_STOPS,
