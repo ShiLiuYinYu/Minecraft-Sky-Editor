@@ -174,11 +174,12 @@
         <label>效果路径<input id="effects-path" spellcheck="false" required></label>
       </form>
       <fieldset class="export-replacements">
-        <legend>原版天空替换</legend>
+        <legend>原版天空</legend>
+        <label><input type="checkbox" id="replace-sky">替换天空罩</label>
         <label><input type="checkbox" id="replace-sun">替换太阳</label>
         <label><input type="checkbox" id="replace-moon">替换月亮</label>
         <label><input type="checkbox" id="replace-clouds">替换云层</label>
-        <p class="help">勾选后，导出维度会跳过对应的原版渲染。</p>
+        <p class="help">勾选「替换天空罩」后，导出维度使用编辑器中的天空罩配色。</p>
       </fieldset>
       <p id="export-error" class="export-error" role="status" hidden></p>
       <div class="code-header"><select id="project-files" aria-label="选择要预览的工程文件"></select><button class="button subtle" type="button" id="copy-markdown">复制 Markdown 代码块</button></div>

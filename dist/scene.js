@@ -11,6 +11,7 @@
     streakDensity: 16, gapDensity: 8, gapDepth: 0.48,
     opacity: 0.87, ribbons: 2, horizontalStretch: 1, verticalStretch: 1, wave: 0.72, speed: 0.55,
     stars: true, starColor: "#dceaff", count: 1800, brightness: 0.86, size: 0.10, twinkle: 0.48, seed: 2024,
+    dayZenith: "#4b8df8", dayHorizon: "#a9d6ff", dayNadir: "#6e9cce",
     zenith: "#070d22", horizon: "#203a55", nadir: "#08121e",
     vanillaClouds: true, vanillaCelestials: false,
     planet: false, planetTexture: "", planetTextureScale: 1
@@ -177,17 +178,17 @@
     }
   }
 
-  function sky(settings) {
+  function sky() {
     const mesh = new Mesh(SKY_BANDS * SKY_SLICES * 6);
-    const zenith = rgb(settings.zenith);
-    const horizon = rgb(settings.horizon);
-    const nadir = rgb(settings.nadir);
     const bands = Array.from({ length: SKY_BANDS + 1 }, (_, row) => {
       const elevation = PI * (row / SKY_BANDS - 0.5);
       const y = sin(elevation);
-      const color = y > 0 ? tint(horizon, zenith, Math.pow(y, 0.56)) : tint(horizon, nadir, Math.pow(-y, 0.35));
+      const zenith = Math.pow(Math.max(0, y), 0.56);
+      const nadir = Math.pow(Math.max(0, -y), 0.35);
+      // The sky shader applies the current palette to these fixed weights.
+      const weights = [zenith, 1 - zenith - nadir, nadir];
       return Array.from({ length: SKY_SLICES + 1 }, (_, slice) =>
-        vertex(position(TAU * slice / SKY_SLICES, elevation, SKY_RADIUS), color));
+        vertex(position(TAU * slice / SKY_SLICES, elevation, SKY_RADIUS), weights));
     });
     for (let row = 0; row < SKY_BANDS; row++) {
       for (let slice = 0; slice < SKY_SLICES; slice++) {
@@ -615,6 +616,15 @@
         uniform float LayerOpacity;
         out vec4 fragColor;
         void main() { fragColor = vec4(vColor.rgb, vColor.a * LayerOpacity); }`);
+    const skyGradient = createProgram(`#version 300 es
+        precision highp float;
+        in vec4 vColor;
+        uniform vec3 uZenith, uHorizon, uNadir;
+        out vec4 fragColor;
+        void main() { fragColor = vec4(vColor.r * uZenith + vColor.g * uHorizon + vColor.b * uNadir, 1.0); }`);
+    const skyColors = [
+      ["uZenith", "dayZenith", "zenith"], ["uHorizon", "dayHorizon", "horizon"], ["uNadir", "dayNadir", "nadir"]
+    ].map(([name, day, night]) => ({ location: gl.getUniformLocation(skyGradient.program, name), day, night }));
     const cloudSource = `#version 300 es
         precision highp float;
         in vec4 vColor;
@@ -682,6 +692,7 @@
     const hillMesh = terrain();
     const gridMesh = floorGrid();
     const wireMesh = skyWireframe();
+    const skyMesh = sky();
     const boundsCapacity = 4 * (96 * 2 + 24 * 2) * 2;
     let boundsMesh = new Mesh(boundsCapacity);
     const frustumMesh = new Mesh(34);
@@ -699,9 +710,8 @@
     upload(hillMesh, hillBuffer, gl.STATIC_DRAW);
     upload(gridMesh, gridBuffer, gl.STATIC_DRAW);
     upload(wireMesh, wireBuffer, gl.STATIC_DRAW);
-    let skyMesh;
+    upload(skyMesh, skyBuffer, gl.STATIC_DRAW);
     let stars;
-    let skyKey;
     let starsKey;
     let lastStars;
     let lastAnimationSeconds;
@@ -767,12 +777,6 @@
 
       const skyLayer = layers.find(layer => layer.type === "sky");
       const skySettings = skyLayer.properties;
-      const skyColors = [skySettings.zenith, skySettings.horizon, skySettings.nadir].join("/");
-      if (skyKey !== skyColors) {
-        skyKey = skyColors;
-        skyMesh = sky(skySettings);
-        upload(skyMesh, skyBuffer, gl.STATIC_DRAW);
-      }
       const starSettings = layers.find(layer => layer.type === "stars").properties;
       const starOptions = JSON.stringify([starSettings.count, starSettings.seed, starSettings.size, starSettings.starRange]);
       if (starsKey !== starOptions) {
@@ -799,7 +803,10 @@
       for (const { id, type, properties, previewVisible } of layers) {
         if (type === "sky") {
           if (previewVisible !== false && (!inScene || showSkybox)) {
-            use(flat);
+            use(skyGradient);
+            for (const { location, day, night } of skyColors) {
+              gl.uniform3fv(location, tint(rgb(properties[day]), rgb(properties[night]), daylight.nightOpacity));
+            }
             // Keep the inward-facing surface visible so the scene can be inspected through the near side.
             if (inScene) gl.enable(gl.CULL_FACE);
             draw(skyMesh, skyBuffer);

@@ -130,9 +130,13 @@
     planet: { title: "行星", enable: "planet" },
     sky: {
       title: "天空渐变",
-      colors: [["zenith", "天顶颜色"], ["horizon", "地平线颜色"], ["nadir", "天底颜色"]],
+      colors: [
+        ["dayZenith", "白天天顶"], ["zenith", "夜晚天顶"],
+        ["dayHorizon", "白天地平线"], ["horizon", "夜晚地平线"],
+        ["dayNadir", "白天天底"], ["nadir", "夜晚天底"]
+      ],
       sliders: [],
-      help: "这三种颜色构成天空罩的球面渐变。玩家视角中的参照山脊仅供预览。"
+      help: "天空罩在黄昏和黎明于两套配色间过渡。"
     }
   };
 
@@ -1754,6 +1758,7 @@
     modId: $("#mod-id"), effectsPath: $("#effects-path")
   };
   const replacementFields = {
+    replaceSky: $("#replace-sky"),
     replaceSun: $("#replace-sun"), replaceMoon: $("#replace-moon"), replaceClouds: $("#replace-clouds")
   };
   const status = $("#export-status");

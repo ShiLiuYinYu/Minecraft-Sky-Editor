@@ -5,7 +5,7 @@
   const curtainFields = [...daylightFields, "aurora", "gradient", "lowerSoftness", "upperSoftness", "curtainDensity", "streakDensity",
     "gapDensity", "gapDepth", "opacity", "ribbons", "verticalStretch", "wave", "speed"];
   const fields = {
-    sky: ["zenith", "horizon", "nadir", "vanillaClouds", "vanillaCelestials"],
+    sky: ["dayZenith", "dayHorizon", "dayNadir", "zenith", "horizon", "nadir", "vanillaClouds", "vanillaCelestials"],
     stars: [...daylightFields, "stars", "starColor", "count", "brightness", "size", "twinkle", "seed", "starRange"],
     aurora: [...curtainFields, "noiseType", "auroraCount", "horizontalStretch", "auroraRange"],
     "sine-aurora": [...curtainFields, "auroraPath"],
