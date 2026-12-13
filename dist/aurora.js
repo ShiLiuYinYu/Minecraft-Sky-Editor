@@ -12,6 +12,17 @@
   const defaultHeight = 30;
   const defaultAltitude = 10;
   const noiseTypes = Object.freeze({ signed: "有符号噪声", legacy: "旧版正弦波" });
+  const baseTypes = Object.freeze({ sphere: "天空球面", plane: "等高平面" });
+  const isPlane = settings => settings?.auroraBase === "plane";
+  const planeHeight = settings => 32 * settings.verticalStretch;
+  const planeWaveScale = 0.30;
+  const planeHarmonics = [
+    [13, 4, 0.48, 0.62],
+    [-5, 17, -0.63, 0.26],
+    [32, 10, 0.86, 0.12]
+  ];
+  const planeSamples = 18;
+  const planePaths = new WeakMap();
   const parameters = {
     Orientation: "vec4", PatternScale: "vec2", OverheadNorth: "vec2",
     RangeAxis: "vec3", RangeNorth: "vec3", RangeEast: "vec3",
@@ -27,7 +38,88 @@
     return [-excursion * DEG, (defaultHeight * settings.verticalStretch + excursion) * DEG];
   }
 
-  function values(settings, path) {
+  function planePoint(direction, settings) {
+    const angles = SkyRange.angles(direction);
+    const radius = settings.auroraPlaneRadius * (90 - angles.pitch) / 180;
+    const [x, , z] = SkyRange.position(angles.yaw * SkyRange.DEG, 0, radius);
+    return [x, settings.auroraBaseHeight, z];
+  }
+
+  function planeDirection(x, z, radius) {
+    const distance = SkyRange.clamp(Math.hypot(x, z) / radius, 0, 1) * Math.PI;
+    return SkyRange.position(Math.atan2(x, -z), Math.PI / 2 - distance);
+  }
+
+  function planePath(settings) {
+    if (planePaths.has(settings)) return planePaths.get(settings);
+    const { samples, segments, length } = SkyAuroraPath.geometry(settings.auroraPath);
+    const points = new Map(samples.map(sample => [sample, planePoint(sample, settings)]));
+    const path = { samples: [...points.values()], length,
+      segments: segments.map(({ a, b, start }, index) => ({
+        a: points.get(a), b: points.get(b), start, end: segments[index + 1]?.start ?? length
+      })) };
+    planePaths.set(settings, path);
+    return path;
+  }
+
+  const planeWaveHeight = settings => planeHeight(settings) * settings.wave * planeWaveScale;
+
+  function planeBaseOffset(settings, x, z, seconds) {
+    const wave = planeHarmonics.reduce((sum, [along, across, speed, weight]) =>
+      sum + weight * Math.sin(x * along + z * across + speed * seconds), 0);
+    return planeWaveHeight(settings) * wave;
+  }
+
+  function planeInterval(settings, eye, ray) {
+    const amplitude = planeWaveHeight(settings);
+    const bottom = settings.auroraBaseHeight - amplitude;
+    const top = settings.auroraBaseHeight + planeHeight(settings) + amplitude;
+    let near = 0;
+    let far = Infinity;
+    if (Math.abs(ray[1]) > 1e-7) {
+      const a = (bottom - eye[1]) / ray[1];
+      const b = (top - eye[1]) / ray[1];
+      near = Math.max(near, Math.min(a, b));
+      far = Math.min(far, Math.max(a, b));
+    } else if (eye[1] < bottom || eye[1] > top) return null;
+    const a = ray[0] ** 2 + ray[2] ** 2;
+    const c = eye[0] ** 2 + eye[2] ** 2 - settings.auroraPlaneRadius ** 2;
+    if (a > 1e-10) {
+      const b = eye[0] * ray[0] + eye[2] * ray[2];
+      const discriminant = b * b - a * c;
+      if (discriminant < 0) return null;
+      const root = Math.sqrt(discriminant);
+      near = Math.max(near, (-b - root) / a);
+      far = Math.min(far, (-b + root) / a);
+    } else if (c > 0) return null;
+    return far > near ? [near, far] : null;
+  }
+
+  function planeContains(settings, areas, eye, ray, seconds) {
+    const interval = planeInterval(settings, eye, ray);
+    if (!interval) return false;
+    const [near, far] = interval;
+    const radius = settings.auroraPlaneRadius;
+    const height = planeHeight(settings);
+    for (let i = 0; i <= planeSamples; i++) {
+      const t = near + (far - near) * i / planeSamples;
+      const x = eye[0] + t * ray[0];
+      const z = eye[2] + t * ray[2];
+      const rise = eye[1] + t * ray[1] - settings.auroraBaseHeight - planeBaseOffset(settings, x / radius, z / radius, seconds);
+      if (rise < 0 || rise > height) continue;
+      const direction = planeDirection(x, z, radius);
+      if (areas.some(area => SkyRange.contains(area, direction))) return true;
+    }
+    return false;
+  }
+
+  function planePathContains(settings, path, eye, ray, seconds) {
+    const span = Math.max(path.length, 0.002);
+    return SkyAuroraPath.contains(path, ray, [0, planeHeight(settings)], eye,
+      travel => planeBaseOffset(settings, travel / span, 0, seconds));
+  }
+
+  function values(settings, path, plane) {
     const gradient = settings.gradient.map(({ at, color }) => [
       ...[1, 3, 5].map(offset => parseInt(color.slice(offset, offset + 2), 16) / 255), at / 100
     ]);
@@ -40,13 +132,14 @@
       Layers: [settings.auroraCount ?? 1, settings.ribbons],
       Gradient: gradient
     };
+    if (plane) config.Plane = [settings.auroraBaseHeight, settings.auroraPlaneRadius, planeHeight(settings)];
     if (path) {
-      const { segments, length } = SkyAuroraPath.geometry(settings.auroraPath);
+      const { segments, length } = plane ? planePath(settings) : SkyAuroraPath.geometry(settings.auroraPath);
       return {
         ...config,
         PatternScale: [Math.max(length / 2, 0.001), defaultHeight * DEG * settings.verticalStretch],
         PathCount: segments.length,
-        PathLimits: pathLimits(settings),
+        ...(plane ? {} : { PathLimits: pathLimits(settings) }),
         PathPoints: [...segments.map(({ a, start }) => [...a, start]), [...segments.at(-1).b, length]]
       };
     }
@@ -99,18 +192,116 @@
     return SkyAuroraPath.normalize(points, []);
   }
 
-  function parameterTypes(path, segmentCount = SkyAuroraPath.maxSegments) {
-    if (!path) return parameters;
+  function parameterTypes(path, plane, segmentCount = SkyAuroraPath.maxSegments) {
+    if (!path) return plane ? { ...parameters, Plane: "vec3" } : parameters;
     const { PatternScale, Texture, CurtainDensity, Light, Layers, Gradient } = parameters;
     return { PatternScale, Texture, CurtainDensity, Light, Layers, Gradient, PathCount: "int",
-      PathLimits: "vec2", PathPoints: `vec4[${segmentCount + 1}]` };
+      PathPoints: `vec4[${segmentCount + 1}]`, ...(plane ? { Plane: "vec3" } : { PathLimits: "vec2" }) };
   }
 
-  function fragment(settings, path = Boolean(settings?.auroraPath && !settings.auroraRange)) {
-    const config = settings && values(settings, path);
+  function planeCurtainSource() {
+    return `
+bool planeInterval(vec3 eye, vec3 ray, out vec2 interval) {
+    interval = vec2(0.0, 1e12);
+    float amplitude = planeWaveHeight();
+    vec2 limits = Plane.x + vec2(-amplitude, Plane.z + amplitude);
+    if (abs(ray.y) > 1e-7) {
+        vec2 heights = (limits - eye.y) / ray.y;
+        interval = vec2(max(0.0, min(heights.x, heights.y)), max(heights.x, heights.y));
+    } else if (eye.y < limits.x || eye.y > limits.y) return false;
+    float a = dot(ray.xz, ray.xz);
+    float c = dot(eye.xz, eye.xz) - Plane.y * Plane.y;
+    if (a > 1e-10) {
+        float b = dot(eye.xz, ray.xz);
+        float discriminant = b * b - a * c;
+        if (discriminant < 0.0) return false;
+        float root = sqrt(discriminant);
+        interval.x = max(interval.x, (-b - root) / a);
+        interval.y = min(interval.y, (-b + root) / a);
+    } else if (c > 0.0) return false;
+    return interval.y > interval.x;
+}
+
+float planeDensity(vec2 point, float rise) {
+    float radius = length(point);
+    float zenithAngle = radius / Plane.y * (TAU * 0.5);
+    vec2 horizontal = radius > 1e-6 ? point * (sin(zenithAngle) / radius) : vec2(0.0);
+    vec3 direction = vec3(horizontal.x, cos(zenithAngle), horizontal.y);
+    vec2 radial = vec2(dot(direction, RangeNorth), dot(direction, RangeEast));
+    float radialLength = length(radial);
+    float distanceFromAxis = atan(radialLength, dot(direction, RangeAxis));
+    float inner = distanceFromAxis - Orientation.z;
+    float outer = Orientation.w - distanceFromAxis;
+    if (min(inner, outer) < 0.0) return 0.0;
+    float radialWidth = min(0.20, (Orientation.w - Orientation.z) * 0.30);
+    float innerWidth = min(radialWidth, 2.0 * Orientation.z);
+    float outerWidth = min(radialWidth, TAU - 2.0 * Orientation.w);
+    float edge = min(innerWidth > 0.0 ? smoothstep(0.0, innerWidth, inner) : 1.0,
+                     outerWidth > 0.0 ? smoothstep(0.0, outerWidth, outer) : 1.0);
+    float azimuth = radialLength > 1e-7 ? atan(radial.y, radial.x) : 0.0;
+    float flow = AuroraTime * 0.074;
+    float density = 0.0;
+    int groups = int(Layers.x);
+    int layerCount = int(Layers.y);
+    bool closed = Orientation.y >= TAU * 0.5;
+    for (int group = 0; group < groups; group++) {
+        float groupAngle = TAU * float(group) / Layers.x;
+        float offset = mod(azimuth - Orientation.x - groupAngle + TAU * 0.5, TAU) - TAU * 0.5;
+        float margin = Orientation.y - abs(offset);
+        if (!closed && margin <= 0.0) continue;
+        float side = closed ? 1.0 : smoothstep(0.0, min(0.20, Orientation.y * 0.30), margin);
+        vec2 east = vec2(-OverheadNorth.y, OverheadNorth.x);
+        vec2 north = OverheadNorth * cos(groupAngle) + east * sin(groupAngle);
+        vec2 q = vec2(dot(point, vec2(-north.y, north.x)), dot(point, north)) / (30.0 * PatternScale.x);
+        for (int layer = 0; layer < layerCount; layer++) {
+            float index = float(layer);
+            vec2 seed = float(group) * vec2(4.77, 3.67) + index * vec2(3.23, 2.13);
+            float wave = Texture.x * sin(q.x * 1.6 + q.y * 0.9 + seed.x + flow * 3.6);
+            vec2 field = vec2(q.x * CurtainDensity, q.y + wave * 0.52 + rise * wave * 0.12);
+            float streak = NoiseType == 1
+                ? sin(field.y * 1.25 + index * 0.85 + Texture.x * sin(field.x * 1.5 + seed.x + flow * 4.2))
+                : foldedNoise(field + seed, flow);
+            float ridge = exp(-pow(abs(streak) / (0.11 + rise * 0.09), 1.35));
+            float detail = 1.0;
+            if (Texture.y > 0.0) {
+                float grain = signedNoise(vec3(q * (1.0 + Texture.y * 0.56) + seed, flow * 1.6));
+                detail = mix(0.52, 1.25, smoothstep(-0.64, 0.66, grain));
+            }
+            if (Texture.z > 0.0 && Texture.w > 0.0) {
+                float grain = signedNoise(vec3(q * Texture.z * 0.38 + seed, flow + 12.7));
+                detail *= 1.0 - Texture.w * smoothstep(0.14, 0.84, grain);
+            }
+            density += ridge * detail * side * (layer == 0 ? 1.0 : 0.41 / sqrt(index));
+        }
+    }
+    return density * edge;
+}
+
+vec3 aurora(vec3 direction, vec3 eye) {
+    vec3 ray = normalize(direction);
+    vec2 interval;
+    if (Orientation.w <= Orientation.z || !planeInterval(eye, ray, interval)) return vec3(0.0);
+    vec3 light = vec3(0.0);
+    for (int i = 0; i < ${planeSamples}; i++) {
+        float t = mix(interval.x, interval.y, (float(i) + 0.5) / ${planeSamples}.0);
+        vec3 point = eye + t * ray;
+        float rise = (point.y - Plane.x - planeBaseOffset(point.xz / Plane.y)) / Plane.z;
+        if (rise < 0.0 || rise > 1.0) continue;
+        float lower = Light.y > 0.0 ? smoothstep(0.0, Light.y * 0.47, rise) : 1.0;
+        float upper = Light.z > 0.0 ? smoothstep(0.0, Light.z * 0.75, 1.0 - rise) : 1.0;
+        light += colorAtHeight(rise) * planeDensity(point.xz, rise) * lower * upper * exp(-rise * 2.3);
+    }
+    float weight = 3.0 / ${planeSamples}.0 * min((interval.y - interval.x) / Plane.z, 3.0);
+    return (1.0 - exp(-light * weight)) * Light.x;
+}
+`;
+  }
+
+  function fragment(settings, path = Boolean(settings?.auroraPath && !settings.auroraRange), plane = isPlane(settings)) {
+    const config = settings && values(settings, path, plane);
     const literal = number => number.toFixed(8);
     const vector = parts => `vec${parts.length}(${parts.map(literal).join(", ")})`;
-    const declarations = Object.entries(parameterTypes(path, config?.PathCount)).map(([name, type]) => {
+    const declarations = Object.entries(parameterTypes(path, plane, config?.PathCount)).map(([name, type]) => {
       const [base, count] = type.split("[");
       const declaration = `${base} ${name}${count ? "[" + count : ""}`;
       if (!config) return `uniform ${declaration};`;
@@ -118,6 +309,8 @@
         : type === "int" ? config[name] : type === "float" ? literal(config[name]) : vector(config[name]);
       return `const ${declaration} = ${value};`;
     }).join("\n");
+    const planeWave = planeHarmonics.map(([x, z, speed, weight]) =>
+      `${literal(weight)} * sin(dot(coordinate, ${vector([x, z])}) + AuroraTime * ${literal(speed)})`).join("\n         + ");
 
     return `
 ${declarations}
@@ -125,6 +318,16 @@ uniform float AuroraTime;
 
 const float TAU = 6.28318530718;
 const int SAMPLE_COUNT = 18;
+
+${plane ? `
+float planeWaveHeight() {
+    return Plane.z * Texture.x * ${literal(planeWaveScale)};
+}
+
+float planeBaseOffset(vec2 coordinate) {
+    return planeWaveHeight() * (${planeWave});
+}
+` : ""}
 
 // Hash the four corners of one horizontal lattice plane together.
 vec4 lattice(ivec3 cell) {
@@ -202,9 +405,14 @@ float legacyHeight(float u, float elevation, float layerOffset, float variation)
     float fold = 6.7 * sin(angle + AuroraTime * 0.48 + variation)
                + 2.7 * sin(angle * 2.65 - AuroraTime * 0.63 + variation * 1.4)
                + 1.25 * sin(angle * 5.3 + AuroraTime * 0.86 + variation);
-    float base = 5.0 * layerOffset + Texture.x * fold;
     float loft = ${defaultHeight.toFixed(1)} * (0.82 + 0.18 * sin(TAU * 1.6 * u + variation - AuroraTime * 0.25));
+${plane ? `
+    loft *= 1.0 + Texture.x * (fold / 10.65 - 1.0) * 0.13;
+    return elevation / loft;
+` : `
+    float base = 5.0 * layerOffset + Texture.x * fold;
     return (elevation - base) / loft;
+`}
 }
 
 vec3 legacyGroupLight(float offset, float height, int group, int layerCount) {
@@ -248,22 +456,24 @@ float crossBearing(vec2 a, vec2 b) {
     return a.x * b.y - a.y * b.x;
 }
 
-vec3 aurora(vec3 direction) {
+vec3 aurora(vec3 direction${plane ? ", vec3 eye" : ""}) {
     vec3 ray = normalize(direction);
     float horizontal = length(ray.xz);
     if (horizontal <= 1e-7) return vec3(0.0);
     vec2 bearing = ray.xz / horizontal;
-    float pitch = atan(ray.y, horizontal);
+    ${plane ? "float slope = ray.y / horizontal;" : "float pitch = atan(ray.y, horizontal);"}
     float span = 2.0 * PatternScale.x;
     float endFade = min(0.22, 0.16 * span);
     const float edgeWidth = ${literal(SkyAuroraPath.edgeWidth)};
     vec3 light = vec3(0.0);
     // A vertical column keeps its horizontal bearing. A folded path can cross that meridian more than once.
     vec4 previous = PathPoints[0];
+    ${plane ? "previous.xyz -= eye;" : ""}
     float from = crossBearing(bearing, previous.xz);
     for (int i = 0; i < PathCount; i++) {
         vec4 a = previous;
         vec4 next = PathPoints[i + 1];
+        ${plane ? "next.xyz -= eye;" : ""}
         float to = crossBearing(bearing, next.xz);
         float start = from;
         previous = next;
@@ -276,17 +486,24 @@ vec3 aurora(vec3 direction) {
         vec3 base = mix(a.xyz, next.xyz, t);
         float forward = dot(bearing, base.xz);
         if (forward <= 1e-7) continue;
+${plane ? `
+        float travel = mix(a.w, next.w, t);
+        float height = (forward * slope - base.y - planeBaseOffset(vec2(travel / span, 0.0))) / Plane.z;
+        if (height < 0.0 || height > 1.0) continue;
+` : `
         float distance = pitch - atan(base.y, length(base.xz));
         if (distance < PathLimits.x || distance > PathLimits.y) continue;
+        float height = distance / PatternScale.y;
         float travel = a.w + atan(length(cross(a.xyz, base)), dot(a.xyz, base));
+`}
         float fade = smoothstep(0.0, endFade, min(travel, span - travel));
         if (!crossing) fade *= 1.0 - smoothstep(0.0, edgeWidth * forward, abs(crossBearing(bearing, base.xz)));
         if (fade <= 0.0) continue;
-        light = max(light, legacyGroupLight(travel - PatternScale.x, distance / PatternScale.y, 0, int(Layers.y)) * fade);
+        light = max(light, legacyGroupLight(travel - PatternScale.x, height, 0, int(Layers.y)) * fade);
     }
     return light * Light.x;
 }
-` : `
+` : plane ? planeCurtainSource() : `
 vec2 overheadPoint(vec2 slope, float rise, float thickness) {
     // The same horizontal footprint emits at every world height along a curtain.
     return slope * (1.0 + 0.75 * thickness * rise);
@@ -473,9 +690,9 @@ vec3 aurora(vec3 direction) {
 `;
   }
 
-  function bind(gl, program, path = false) {
+  function bind(gl, program, path = false, plane = false) {
     const setters = { vec4: "uniform4fv", vec3: "uniform3fv", vec2: "uniform2fv", float: "uniform1f", int: "uniform1i" };
-    const bindings = Object.entries(parameterTypes(path)).map(([name, type]) => {
+    const bindings = Object.entries(parameterTypes(path, plane)).map(([name, type]) => {
       const [base, count] = type.split("[");
       return { name, setter: setters[base], array: Boolean(count),
         location: gl.getUniformLocation(program, count ? name + "[0]" : name) };
@@ -483,7 +700,7 @@ vec3 aurora(vec3 direction) {
     const timeUniform = gl.getUniformLocation(program, "AuroraTime");
     return {
       settings(settings) {
-        const config = values(settings, path);
+        const config = values(settings, path, plane);
         for (const { name, setter, array, location } of bindings) {
           gl[setter](location, array ? config[name].flat() : config[name]);
         }
@@ -496,5 +713,5 @@ vec3 aurora(vec3 direction) {
 
   const isType = type => type === "aurora" || type === "sine-aurora";
   globalThis.SkyAurora = Object.freeze({ fragment, bind, legacyRange, regions, pathFromRange, pathLimits,
-    isType, noiseTypes, maxStops: MAX_STOPS });
+    planePoint, planeDirection, planePath, planeContains, planePathContains, isPlane, isType, baseTypes, noiseTypes, maxStops: MAX_STOPS });
 })();

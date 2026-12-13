@@ -3,7 +3,8 @@
 
   const daylightFields = ["followSky", "displayPeriod", "sunriseOffset"];
   const curtainFields = [...daylightFields, "aurora", "gradient", "lowerSoftness", "upperSoftness", "curtainDensity", "streakDensity",
-    "gapDensity", "gapDepth", "opacity", "ribbons", "verticalStretch", "wave", "speed"];
+    "gapDensity", "gapDepth", "opacity", "ribbons", "verticalStretch", "wave", "speed",
+    "auroraBase", "auroraBaseHeight", "auroraPlaneRadius"];
   const fields = {
     sky: ["dayZenith", "dayHorizon", "dayNadir", "zenith", "horizon", "nadir", "vanillaClouds", "vanillaCelestials"],
     stars: [...daylightFields, "stars", "starColor", "count", "brightness", "size", "twinkle", "seed", "starRange"],

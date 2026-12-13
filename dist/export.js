@@ -276,7 +276,7 @@ uniform float LayerOpacity;
 out vec4 fragColor;
 ${SkyAurora.fragment(values)}
 void main() {
-    fragColor = vec4(aurora(vDirection) * LayerOpacity, 0.0);
+    fragColor = vec4(aurora(vDirection${SkyAurora.isPlane(values) ? ", vec3(0.0)" : ""}) * LayerOpacity, 0.0);
 }
 `
     };

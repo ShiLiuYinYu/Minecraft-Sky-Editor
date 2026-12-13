@@ -173,6 +173,9 @@
   function presetProperties(type, normalized) {
     const properties = SkySceneDocument.propertiesFor(type, normalized);
     delete properties.auroraPath;
+    delete properties.auroraBase;
+    delete properties.auroraBaseHeight;
+    delete properties.auroraPlaneRadius;
     delete properties.followSky;
     delete properties.displayPeriod;
     delete properties.sunriseOffset;
@@ -353,7 +356,7 @@
       return [key, input];
     }));
     const actions = element("div", "path-actions");
-    const edit = element("button", "button subtle", "在球面编辑（P）");
+    const edit = element("button", "button subtle", "在视口编辑（P）");
     const insert = element("button", "button subtle", "插入控制点");
     const remove = element("button", "button subtle", "移除控制点");
     for (const button of [edit, insert, remove]) button.type = "button";
@@ -396,7 +399,7 @@
     actions.append(edit, insert, remove);
     fields.append(label, coordinates, actions);
     details.open = true;
-    details.append(element("summary", "", "球面轴线"), fields);
+    details.append(element("summary", "", "光幕轴线"), fields);
     return details;
   }
 
@@ -838,7 +841,26 @@
         noiseLabel.append(noiseType);
         controls.append(noiseLabel, legacyPathButton(node));
       }
-      controls.append(gradientEditor(node));
+      const base = element("details", "control-section");
+      const baseFields = element("div", "controls section-fields");
+      const baseLabel = element("label", "number-field", "底部模式");
+      const baseType = element("select");
+      for (const [value, label] of Object.entries(SkyAurora.baseTypes)) baseType.add(new Option(label, value));
+      baseType.addEventListener("change", () => change("auroraBase", baseType.value));
+      baseLabel.append(baseType);
+      const planeFields = element("div", "controls");
+      planeFields.append(slider(["auroraBaseHeight", "底部高度"]), slider(["auroraPlaneRadius", "平面半径"]),
+        element("p", "help", "底部以这个高度为基准，起伏由「流动」中的波动幅度控制。增加半径可让远处的光幕更靠近地平线。"));
+      const refreshBase = () => {
+        baseType.value = node.properties.auroraBase;
+        planeFields.hidden = baseType.value !== "plane";
+      };
+      sliderUpdates.set("auroraBase", refreshBase);
+      refreshBase();
+      base.open = true;
+      baseFields.append(baseLabel, planeFields);
+      base.append(element("summary", "", "光幕底部"), baseFields);
+      controls.append(base, gradientEditor(node));
       for (const section of groups.aurora.sections) {
         const details = element("details", "control-section");
         const fields = element("div", "controls section-fields");
