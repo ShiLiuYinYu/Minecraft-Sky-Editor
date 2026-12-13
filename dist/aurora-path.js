@@ -95,13 +95,15 @@
     return path;
   }
 
-  function contains(path, ray, [lower, upper]) {
+  function contains(path, ray, [lower, upper], eye, baseOffset) {
     const horizontal = Math.hypot(ray[0], ray[2]);
     if (horizontal <= 1e-7) return false;
     const [x, z] = [ray[0] / horizontal, ray[2] / horizontal];
     const pitch = Math.atan2(ray[1], horizontal);
     const lateral = point => x * point[2] - z * point[0];
-    for (const { a, b } of path.segments) {
+    for (const segment of path.segments) {
+      const a = eye ? segment.a.map((value, i) => value - eye[i]) : segment.a;
+      const b = eye ? segment.b.map((value, i) => value - eye[i]) : segment.b;
       const from = lateral(a);
       const to = lateral(b);
       const crossing = (from < 0) !== (to < 0);
@@ -110,7 +112,9 @@
       const base = a.map((value, i) => value + (b[i] - value) * t);
       const forward = x * base[0] + z * base[2];
       if (forward <= 1e-7 || (!crossing && Math.abs(lateral(base)) >= edgeWidth * forward)) continue;
-      const offset = pitch - Math.atan2(base[1], Math.hypot(base[0], base[2]));
+      const offset = eye ? forward * ray[1] / horizontal - base[1]
+          - (baseOffset?.(segment.start + (segment.end - segment.start) * t) ?? 0)
+        : pitch - Math.atan2(base[1], Math.hypot(base[0], base[2]));
       if (offset >= lower && offset <= upper) return true;
     }
     return false;

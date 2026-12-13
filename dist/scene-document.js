@@ -1,9 +1,11 @@
 (() => {
   "use strict";
 
+  const version = 7;
   const daylightFields = ["followSky", "displayPeriod", "sunriseOffset"];
   const curtainFields = [...daylightFields, "aurora", "gradient", "lowerSoftness", "upperSoftness", "curtainDensity", "streakDensity",
-    "gapDensity", "gapDepth", "opacity", "ribbons", "verticalStretch", "wave", "speed"];
+    "gapDensity", "gapDepth", "opacity", "ribbons", "verticalStretch", "wave", "speed",
+    "auroraBase", "auroraBaseHeight", "auroraPlaneRadius"];
   const fields = {
     sky: ["dayZenith", "dayHorizon", "dayNadir", "zenith", "horizon", "nadir", "vanillaClouds", "vanillaCelestials"],
     stars: [...daylightFields, "stars", "starColor", "count", "brightness", "size", "twinkle", "seed", "starRange"],
@@ -43,8 +45,12 @@
     }
   }
 
+  function supportsVersion(value) {
+    return Number.isInteger(value) && value >= 1 && value <= version;
+  }
+
   function restore(saved, legacySettings) {
-    const grouped = [3, 4, 5, 6, 7].includes(saved?.version);
+    const grouped = supportsVersion(saved?.version) && saved.version >= 3;
     const current = grouped || saved?.version === 2;
     const savedNodes = current || saved?.version === 1 ? [...objects(saved.root)] : [];
     const savedObjects = new Map(savedNodes.map(node => [node.id, node]));
@@ -96,7 +102,7 @@
     const rendering = { id: "rendering", type: "group", name: "渲染对象", children };
     const firstAurora = [...objects(rendering)].find(node => SkyAurora.isType(node.type));
     return {
-      version: 7, nextIds,
+      version, nextIds,
       root: {
         id: "scene", type: "group", name: "天空场景", children: [
           rendering,
@@ -152,7 +158,7 @@
   }
 
   globalThis.SkySceneDocument = Object.freeze({
-    restore, objects, addObject, dropLocation, moveObject, removeObject, objectTypes, rangeKeys, propertiesFor,
+    restore, supportsVersion, objects, addObject, dropLocation, moveObject, removeObject, objectTypes, rangeKeys, propertiesFor,
     normalizeCamera, cameraDefaults, cameraRanges
   });
 })();

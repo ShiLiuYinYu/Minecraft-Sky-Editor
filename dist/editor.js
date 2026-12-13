@@ -53,16 +53,18 @@
     }
   }
   const stored = readStorage(storageKey) ?? readStorage("minecraft-sky-workshop/v1");
-  const scene = SkySceneDocument.restore(stored?.scene, stored?.settings);
-  const [rendering, cameraObject] = scene.root.children;
+  let scene = SkySceneDocument.restore(stored?.scene, stored?.settings);
+  let [rendering, cameraObject] = scene.root.children;
   let layers = [...SkySceneDocument.objects(rendering)];
   let objects;
-  const planetImages = new Map();
+  let planetImages = new Map();
   const textureLoads = new WeakMap();
   const textureRequests = new WeakMap();
   const embeddedTextures = new Set();
+  const obsoleteTextureIds = new Set();
+  let inlinePlanetTextures = stored?.inlinePlanetTextures === true;
   for (const node of layers) {
-    if (node.type !== "planet") continue;
+    if (inlinePlanetTextures || node.type !== "planet") continue;
     const texture = SkyPlanet.normalizeTexture(readStorage(textureKey(node.id)));
     if (texture) node.properties.planetTexture = texture;
     else if (node.properties.planetTexture && !saveTexture(node.id, node.properties.planetTexture)) {
@@ -70,21 +72,25 @@
     }
   }
   let workspaceLayout = stored?.layout;
-  let exportIdentity = Object.fromEntries(Object.entries(SkyExport.identity).map(([key, initial]) =>
-    [key, typeof stored?.identity?.[key] === "string" ? stored.identity[key] : initial]));
-  const exportReplacements = SkyExport.normalizeReplacements(stored?.replacements);
+  let exportIdentity = SkyExport.normalizeIdentity(stored?.identity);
+  let exportReplacements = SkyExport.normalizeReplacements(stored?.replacements);
   function persist() {
     try {
       const embedded = new Set(layers.filter(node => embeddedTextures.has(node.id)).map(node => node.properties));
       localStorage.setItem(storageKey, JSON.stringify({
-        scene, layout: workspaceLayout, identity: exportIdentity, replacements: exportReplacements
-      },
-        function (key, value) { return key === "planetTexture" && !embedded.has(this) ? undefined : value; }));
-      return true;
+        scene, layout: workspaceLayout, identity: exportIdentity, replacements: exportReplacements,
+        inlinePlanetTextures: inlinePlanetTextures || undefined
+      }, inlinePlanetTextures ? null : function (key, value) {
+        return key === "planetTexture" && !embedded.has(this) ? undefined : value;
+      }));
     } catch {
       storageStatus.textContent = "浏览器无法保存本次设置";
       return false;
     }
+    // Once the imported scene is stored, it no longer depends on any of the old texture slots.
+    for (const id of obsoleteTextureIds) saveTexture(id, "");
+    obsoleteTextureIds.clear();
+    return true;
   }
 
   function saveTexture(id, texture) {
@@ -147,32 +153,21 @@
     return node;
   }
 
-  const presetButtons = SkyScene.presets.map(({ name, settings: preset }) => {
-    const button = element("button", "preset");
-    button.type = "button";
-    const swatch = element("span", "preset-swatch");
-    swatch.style.backgroundImage = SkyScene.gradientCss(preset.gradient);
-    button.append(swatch, element("span", "", name));
-    button.addEventListener("click", () => {
-      setPreset(preset);
-      setPlayerView({ ...playerHome, yaw: skyFacing() });
-    });
-    $("#presets").append(button);
-    return button;
-  });
-  function presetSignature(properties) {
-    return JSON.stringify(Object.keys(properties).sort().map(key => properties[key]));
-  }
-  function presetAurora() {
+  const presetTypes = new Set(["sky", "stars", "aurora", "sine-aurora"]);
+
+  function viewAurora() {
     return SkyAurora.isType(selectedObject?.type) ? selectedObject : layers.find(node => SkyAurora.isType(node.type));
   }
   function skyFacing() {
-    const aurora = presetAurora();
+    const aurora = viewAurora();
     return aurora ? SkyScene.auroraFacing(aurora.properties) : SkySceneDocument.cameraDefaults.yaw;
   }
   function presetProperties(type, normalized) {
     const properties = SkySceneDocument.propertiesFor(type, normalized);
     delete properties.auroraPath;
+    delete properties.auroraBase;
+    delete properties.auroraBaseHeight;
+    delete properties.auroraPlaneRadius;
     delete properties.followSky;
     delete properties.displayPeriod;
     delete properties.sunriseOffset;
@@ -180,18 +175,49 @@
     delete properties.vanillaCelestials;
     return properties;
   }
-  const presetSignatures = Object.fromEntries(["aurora", "sine-aurora"].map(type => [type,
-    SkyScene.presets.map(({ settings: preset }) => {
-      const normalized = SkyScene.normalize(preset);
-      return presetSignature(Object.assign({}, ...["sky", "stars", type].map(key => presetProperties(key, normalized))));
-    })]));
-  function markPresets() {
-    const aurora = presetAurora();
-    const signature = presetSignature(Object.assign({}, ...layers
-      .filter(node => node.type === "sky" || node.type === "stars" || node === aurora)
-      .map(node => presetProperties(node.type, node.properties))));
-    presetButtons.forEach((button, index) => button.setAttribute("aria-pressed",
-      signature === presetSignatures[aurora?.type ?? "aurora"][index]));
+  function presetControls(node) {
+    const section = element("section", "presets");
+    const heading = element("h4", "", "预设");
+    heading.id = "object-presets-title";
+    section.setAttribute("aria-labelledby", heading.id);
+    const list = element("div", "preset-list");
+    const entries = SkyScene.presets.map(({ name, settings }, index) => {
+      const properties = presetProperties(node.type, SkyScene.normalize(settings));
+      const button = element("button", "preset");
+      button.type = "button";
+      const swatch = element("span", "preset-swatch");
+      if (node.type === "sky") {
+        const { zenith, horizon, nadir } = properties;
+        swatch.style.backgroundImage = `linear-gradient(${zenith}, ${horizon}, ${nadir})`;
+      } else if (node.type === "stars") {
+        swatch.style.backgroundColor = properties.starColor;
+      } else {
+        swatch.style.backgroundImage = SkyScene.gradientCss(properties.gradient);
+      }
+      button.append(swatch, element("span", "", name));
+      button.addEventListener("click", () => {
+        const scrollTop = panel.scrollTop;
+        const open = [...panel.querySelectorAll("details")].map(details => details.open);
+        node.properties = { ...node.properties, ...properties };
+        drawControls();
+        panel.querySelectorAll("details").forEach((details, i) => { details.open = open[i]; });
+        updateSettings();
+        const current = panel.querySelectorAll(".preset")[index];
+        panel.scrollTop = scrollTop;
+        current.focus({ preventScroll: true });
+        current.scrollIntoView({ block: "nearest" });
+      });
+      list.append(button);
+      return [button, JSON.stringify(properties)];
+    });
+    function refresh() {
+      const signature = JSON.stringify(presetProperties(node.type, node.properties));
+      for (const [button, preset] of entries) button.setAttribute("aria-pressed", signature === preset);
+    }
+    sliderUpdates.set("presets", refresh);
+    refresh();
+    section.append(heading, list);
+    return section;
   }
 
   const panel = $("#settings-content");
@@ -281,22 +307,20 @@
 
   function updateSettings() {
     const saved = persist();
-    markPresets();
     refreshSliders();
     redraw = true;
     return saved;
   }
 
-  function setPreset(preset) {
-    const normalized = SkyScene.normalize(preset);
-    const aurora = presetAurora();
+  function resetPresetSettings() {
+    const normalized = SkyScene.normalize(SkyScene.defaults);
+    const aurora = viewAurora();
     for (const node of layers) {
       if (node.type === "sky" || node.type === "stars" || node === aurora) {
         node.properties = { ...node.properties, ...presetProperties(node.type, normalized) };
       }
     }
     updateSettings();
-    drawControls();
   }
 
   function change(key, value) {
@@ -353,7 +377,7 @@
       return [key, input];
     }));
     const actions = element("div", "path-actions");
-    const edit = element("button", "button subtle", "在球面编辑（P）");
+    const edit = element("button", "button subtle", "在视口编辑（P）");
     const insert = element("button", "button subtle", "插入控制点");
     const remove = element("button", "button subtle", "移除控制点");
     for (const button of [edit, insert, remove]) button.type = "button";
@@ -396,7 +420,7 @@
     actions.append(edit, insert, remove);
     fields.append(label, coordinates, actions);
     details.open = true;
-    details.append(element("summary", "", "球面轴线"), fields);
+    details.append(element("summary", "", "光幕轴线"), fields);
     return details;
   }
 
@@ -436,6 +460,13 @@
     updateSettings();
   }
 
+  async function decodePlanetImage(texture) {
+    const image = new Image();
+    image.src = texture;
+    await image.decode();
+    return image;
+  }
+
   async function loadPlanetImage(node) {
     const id = node.id;
     const texture = node.properties.planetTexture;
@@ -443,62 +474,107 @@
     textureLoads.delete(node);
     redraw = true;
     if (!texture) return;
-    const image = new Image();
-    textureLoads.set(node, image);
-    image.src = texture;
+    const load = decodePlanetImage(texture);
+    textureLoads.set(node, load);
     try {
-      await image.decode();
-      if (textureLoads.get(node) === image) planetImages.set(id, image);
+      const image = await load;
+      if (textureLoads.get(node) === load) planetImages.set(id, image);
     } catch {
-      if (textureLoads.get(node) === image) storageStatus.textContent = "无法读取已保存的行星贴图";
+      if (textureLoads.get(node) === load) storageStatus.textContent = "无法读取已保存的行星贴图";
     }
     redraw = true;
   }
 
   function setPlanetTexture(node, texture) {
     node.properties = { ...node.properties, planetTexture: texture, planet: Boolean(texture) || node.properties.planet };
-    saveTexture(node.id, texture);
+    if (!inlinePlanetTextures) saveTexture(node.id, texture);
     updateSettings();
     void loadPlanetImage(node);
-    if (selectedObject === node) drawControls();
   }
 
   function planetTextureControl(node) {
-    const wrapper = element("div", "controls");
-    const label = element("label", "number-field", "行星贴图");
+    const wrapper = element("section", "controls");
+    const title = element("h4", "planet-texture-title", "行星贴图");
+    title.id = "planet-texture-title";
+    wrapper.setAttribute("aria-labelledby", title.id);
     const input = element("input");
     input.type = "file";
     input.accept = "image/png,image/jpeg,image/webp";
-    label.append(input);
-    const status = element("p", "help", node.properties.planetTexture
-      ? "已加载圆盘贴图" : "选择 PNG、JPEG 或 WebP。图片将居中裁成正方形。");
+    input.hidden = true;
+    const choose = element("button", "button subtle");
+    choose.type = "button";
+    choose.setAttribute("aria-describedby", "planet-texture-hint");
+    choose.addEventListener("click", () => input.click());
+    const remove = element("button", "button subtle", "移除贴图");
+    remove.type = "button";
+    const preview = element("div", "planet-texture-preview");
+    const thumbnail = element("img");
+    thumbnail.alt = "当前行星贴图";
+    thumbnail.addEventListener("load", () => {
+      const { naturalWidth, naturalHeight } = thumbnail;
+      const side = Math.max(naturalWidth, naturalHeight);
+      const pixelArt = side <= SkyPlanet.pixelArtMaxSize;
+      thumbnail.classList.toggle("pixel-art", pixelArt);
+      if (pixelArt) {
+        const scale = Math.max(1, Math.floor(preview.clientWidth / side));
+        thumbnail.width = naturalWidth * scale;
+        thumbnail.height = naturalHeight * scale;
+      } else {
+        thumbnail.removeAttribute("width");
+        thumbnail.removeAttribute("height");
+      }
+    });
+    preview.append(thumbnail);
+    const actions = element("div", "actions");
+    actions.append(choose, remove);
+    const row = element("div", "planet-texture-row");
+    row.append(preview, actions);
+
+    const limit = SkyPlanet.maxTextureSize;
+    const details = element("div", "help");
+    const hint = element("p", "", `支持 PNG、JPEG 或 WebP，最大 ${limit} × ${limit} 像素。图片将居中裁成正方形。`);
+    hint.id = "planet-texture-hint";
+    const status = element("p");
     status.setAttribute("role", "status");
+    details.append(hint, status);
     input.addEventListener("change", async () => {
       const file = input.files[0];
       if (!file) return;
+      input.value = "";
       const request = Symbol();
       textureRequests.set(node, request);
       status.textContent = "正在读取贴图…";
       try {
         const texture = SkyPlanet.normalizeTexture(await SkyPlanet.importTexture(file));
         if (!texture) throw new Error("Invalid planet texture");
-        if (request === textureRequests.get(node)) setPlanetTexture(node, texture);
-      } catch {
         if (request !== textureRequests.get(node)) return;
-        input.value = "";
-        status.textContent = "无法读取这张图片，请选择有效的 PNG、JPEG 或 WebP。";
+        setPlanetTexture(node, texture);
+        status.textContent = "已加载圆盘贴图";
+      } catch (error) {
+        if (request !== textureRequests.get(node)) return;
+        status.textContent = error instanceof RangeError ? error.message : "无法读取这张图片，请选择有效的 PNG、JPEG 或 WebP。";
       }
     });
-    wrapper.append(label, status);
-    if (node.properties.planetTexture) {
-      const remove = element("button", "button subtle", "移除贴图");
-      remove.type = "button";
-      remove.addEventListener("click", () => {
-        textureRequests.delete(node);
-        setPlanetTexture(node, "");
-      });
-      wrapper.append(remove);
+    remove.addEventListener("click", () => {
+      textureRequests.delete(node);
+      setPlanetTexture(node, "");
+      status.textContent = "已移除贴图";
+      choose.focus();
+    });
+
+    let shownTexture;
+    function refreshTexture() {
+      const texture = node.properties.planetTexture;
+      if (texture === shownTexture) return;
+      shownTexture = texture;
+      choose.textContent = texture ? "更换贴图" : "选择贴图";
+      preview.hidden = remove.hidden = !texture;
+      if (texture) thumbnail.src = texture;
+      else thumbnail.removeAttribute("src");
     }
+    sliderUpdates.set("planetTexture", refreshTexture);
+    refreshTexture();
+    wrapper.append(title, input, row, details);
     return wrapper;
   }
 
@@ -797,11 +873,10 @@
       toggle.type = "button";
       toggle.setAttribute("role", "switch");
       toggle.setAttribute("aria-label", "启用" + group.title);
-      toggle.setAttribute("aria-checked", node.properties[group.enable]);
-      toggle.addEventListener("click", () => {
-        change(group.enable, !node.properties[group.enable]);
-        toggle.setAttribute("aria-checked", node.properties[group.enable]);
-      });
+      const refreshToggle = () => toggle.setAttribute("aria-checked", node.properties[group.enable]);
+      sliderUpdates.set(group.enable, refreshToggle);
+      refreshToggle();
+      toggle.addEventListener("click", () => change(group.enable, !node.properties[group.enable]));
       title.append(toggle);
     }
 
@@ -838,7 +913,26 @@
         noiseLabel.append(noiseType);
         controls.append(noiseLabel, legacyPathButton(node));
       }
-      controls.append(gradientEditor(node));
+      const base = element("details", "control-section");
+      const baseFields = element("div", "controls section-fields");
+      const baseLabel = element("label", "number-field", "底部模式");
+      const baseType = element("select");
+      for (const [value, label] of Object.entries(SkyAurora.baseTypes)) baseType.add(new Option(label, value));
+      baseType.addEventListener("change", () => change("auroraBase", baseType.value));
+      baseLabel.append(baseType);
+      const planeFields = element("div", "controls");
+      planeFields.append(slider(["auroraBaseHeight", "底部高度"]), slider(["auroraPlaneRadius", "平面半径"]),
+        element("p", "help", "底部以这个高度为基准，起伏由「流动」中的波动幅度控制。增加半径可让远处的光幕更靠近地平线。"));
+      const refreshBase = () => {
+        baseType.value = node.properties.auroraBase;
+        planeFields.hidden = baseType.value !== "plane";
+      };
+      sliderUpdates.set("auroraBase", refreshBase);
+      refreshBase();
+      base.open = true;
+      baseFields.append(baseLabel, planeFields);
+      base.append(element("summary", "", "光幕底部"), baseFields);
+      controls.append(base, gradientEditor(node));
       for (const section of groups.aurora.sections) {
         const details = element("details", "control-section");
         const fields = element("div", "controls section-fields");
@@ -882,6 +976,7 @@
       remove.addEventListener("click", () => deleteObject(node));
       controls.append(remove);
     }
+    if (presetTypes.has(type)) controls.append(presetControls(node));
     panel.replaceChildren(title, controls);
   }
 
@@ -902,7 +997,6 @@
       focusTreeItem(item, false);
     }
     sceneTools.select(node);
-    markPresets();
     drawControls();
   }
 
@@ -936,7 +1030,7 @@
     const remaining = [...SkySceneDocument.objects(rendering)];
     const fallback = node.children?.[0] ?? remaining[index] ?? remaining.at(-1);
     refreshHierarchy(selectedObject && selectedObject !== node ? selectedObject : fallback);
-    if (updateSettings() && node.type === "planet") saveTexture(node.id, "");
+    if (updateSettings() && !inlinePlanetTextures && node.type === "planet") saveTexture(node.id, "");
   }
 
   function addObjectControls(row) {
@@ -1707,10 +1801,10 @@
   $("#home-view").addEventListener("click", resetSceneView);
   $("#home-player").addEventListener("click", resetPlayerView);
   $("#reset").addEventListener("click", () => {
-    setPreset(SkyScene.defaults);
+    resetPresetSettings();
     resetPlayerView();
     resetSceneView();
-    rotationCenter.value = "self";
+    rotationCenter.value = "player";
     seconds = 0;
     showTerrain = true;
     $("#terrain").setAttribute("aria-pressed", "true");
@@ -1811,14 +1905,17 @@
     previewFile();
     $("#effects-json").textContent = project ? '"effects": "' + project.effectsId + '"' : "";
     if (project) exportIdentity = config;
-    persist();
+    return persist();
   }
-  Object.entries(fields).forEach(([key, input]) => {
-    input.value = exportIdentity[key];
+  function showExportSettings() {
+    for (const [key, input] of Object.entries(fields)) input.value = exportIdentity[key];
+    for (const [key, input] of Object.entries(replacementFields)) input.checked = exportReplacements[key];
+  }
+  showExportSettings();
+  Object.values(fields).forEach(input => {
     input.addEventListener("input", updateExport);
   });
   Object.entries(replacementFields).forEach(([key, input]) => {
-    input.checked = exportReplacements[key];
     input.addEventListener("change", () => {
       exportReplacements[key] = input.checked;
       updateExport();
@@ -1868,16 +1965,89 @@
     const language = { mcmeta: "json", gradle: "groovy", vsh: "glsl", fsh: "glsl", md: "markdown" }[suffix] ?? suffix;
     void copy(fence + language + "\n" + source + fence + "\n");
   });
-  saveProject.addEventListener("click", () => {
-    const url = URL.createObjectURL(SkyZip.create(project.projectName, project.files));
+  function downloadFile(blob, filename, container = document.body) {
+    const url = URL.createObjectURL(blob);
     const link = element("a");
     link.href = url;
-    link.download = project.projectName + ".zip";
-    dialog.append(link);
+    link.download = filename;
+    container.append(link);
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    status.textContent = "已开始下载 " + link.download;
+  }
+  saveProject.addEventListener("click", () => {
+    const filename = project.projectName + ".zip";
+    downloadFile(SkyZip.create(project.projectName, project.files), filename, dialog);
+    status.textContent = "已开始下载 " + filename;
+  });
+
+  function applyProject(data, images) {
+    for (const node of layers) {
+      if (node.type !== "planet") continue;
+      textureLoads.delete(node);
+      textureRequests.delete(node);
+      if (!inlinePlanetTextures) obsoleteTextureIds.add(node.id);
+    }
+    inlinePlanetTextures = true;
+    embeddedTextures.clear();
+    planetImages = images;
+    scene = data.scene;
+    [rendering, cameraObject] = scene.root.children;
+    playerView = cameraObject.properties;
+    exportIdentity = data.identity;
+    exportReplacements = data.replacements;
+    showExportSettings();
+
+    stopMoving();
+    draggedNode = null;
+    clearDrop();
+    treeItems.clear();
+    sceneTools.layout(null);
+    refreshHierarchy(null, false);
+    resetSceneView();
+    return dialog.open ? updateExport() : persist();
+  }
+
+  const projectInput = $("#project-input");
+  const openProject = $("#open-project");
+  const projectStatus = $("#project-status");
+  function showProjectStatus(message, failed = false) {
+    projectStatus.toggleAttribute("data-error", failed);
+    projectStatus.textContent = message;
+  }
+  $("#download-project-file").addEventListener("click", () => {
+    const source = SkyProjectFile.serialize(scene, exportIdentity, exportReplacements);
+    downloadFile(new Blob([source], { type: "application/json" }), SkyProjectFile.filename);
+    showProjectStatus("已开始下载 " + SkyProjectFile.filename);
+  });
+  openProject.addEventListener("click", () => projectInput.click());
+  projectInput.addEventListener("change", async () => {
+    const [file] = projectInput.files;
+    projectInput.value = "";
+    if (!file || openProject.disabled) return;
+    openProject.disabled = true;
+    showProjectStatus("正在打开 " + file.name + "…");
+    let data;
+    let images;
+    try {
+      const source = await file.text().catch(() => { throw new Error("无法读取工程文件。"); });
+      data = SkyProjectFile.parse(source);
+      const planets = [...SkySceneDocument.objects(data.scene.root)].filter(node => node.properties?.planetTexture);
+      images = new Map(await Promise.all(planets.map(async node => {
+        try {
+          return [node.id, await decodePlanetImage(node.properties.planetTexture)];
+        } catch {
+          throw new Error("无法读取行星贴图：" + node.name);
+        }
+      })));
+    } catch (error) {
+      showProjectStatus("打开工程失败。" + error.message, true);
+      return;
+    } finally {
+      openProject.disabled = false;
+    }
+    const saved = applyProject(data, images);
+    showProjectStatus("已打开 " + file.name + (saved ? "" : "。浏览器无法自动保存，刷新前请保存工程。"), !saved);
   });
 
   refreshHierarchy(null, false);
@@ -1889,7 +2059,6 @@
   // Frame the scene after applying the saved panel sizes.
   resetSceneView();
   showPauseState();
-  markPresets();
   sceneTools.select(null);
   persist();
   attachRenderer(canvas);

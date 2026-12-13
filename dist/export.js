@@ -17,6 +17,11 @@
   const identifier = value => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(value) && !keywords.has(value);
   const windowsDevice = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i;
 
+  function normalizeIdentity(settings) {
+    return Object.fromEntries(Object.entries(identity).map(([key, initial]) =>
+      [key, typeof settings?.[key] === "string" ? settings[key] : initial]));
+  }
+
   function validate({ packageName = "", className = "", modId = "", effectsPath = "" }) {
     const errors = {};
     if (!packageName || /^java(?:\.|$)/.test(packageName)
@@ -276,7 +281,7 @@ uniform float LayerOpacity;
 out vec4 fragColor;
 ${SkyAurora.fragment(values)}
 void main() {
-    fragColor = vec4(aurora(vDirection) * LayerOpacity, 0.0);
+    fragColor = vec4(aurora(vDirection${SkyAurora.isPlane(values) ? ", vec3(0.0)" : ""}) * LayerOpacity, 0.0);
 }
 `
     };
@@ -454,5 +459,5 @@ public final class SkyWorkshopMod {}
     return { projectName, effectsId, files: { [java + className + ".java"]: source, ...files } };
   }
 
-  globalThis.SkyExport = Object.freeze({ identity, normalizeReplacements, validate, generate });
+  globalThis.SkyExport = Object.freeze({ identity, normalizeIdentity, normalizeReplacements, validate, generate });
 })();
