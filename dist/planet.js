@@ -5,6 +5,7 @@
   const rings = 8;
   const slices = 64;
   const maxTextureSize = 512;
+  const pixelArtMaxSize = 64;
   const pngPrefix = "data:image/png;base64,";
 
   function normalizeTexture(value) {
@@ -14,17 +15,30 @@
     return "";
   }
 
+  function isDiskTexture(value) {
+    if (!normalizeTexture(value)) return false;
+    // Read PNG dimensions before decoding the image.
+    const header = atob(value.slice(pngPrefix.length, pngPrefix.length + 32));
+    if (header.length < 24 || header.slice(12, 16) !== "IHDR") return false;
+    const size = offset => header.charCodeAt(offset) * 2 ** 24 + header.charCodeAt(offset + 1) * 2 ** 16
+      + header.charCodeAt(offset + 2) * 256 + header.charCodeAt(offset + 3);
+    const width = size(16);
+    return width > 0 && width <= maxTextureSize && width === size(20);
+  }
+
   async function importTexture(file) {
     const image = await createImageBitmap(file);
     try {
+      if (image.width > maxTextureSize || image.height > maxTextureSize) {
+        throw new RangeError(`图片尺寸为 ${image.width} × ${image.height} 像素，宽和高均不得超过 ${maxTextureSize} 像素。`);
+      }
       const canvas = document.createElement("canvas");
       const side = Math.min(image.width, image.height);
-      canvas.width = canvas.height = Math.min(side, maxTextureSize);
+      canvas.width = canvas.height = side;
       const cropX = Math.floor((image.width - side) / 2);
       const cropY = Math.floor((image.height - side) / 2);
       const context = canvas.getContext("2d");
-      context.imageSmoothingEnabled = side > canvas.width;
-      context.drawImage(image, cropX, cropY, side, side, 0, 0, canvas.width, canvas.height);
+      context.drawImage(image, cropX, cropY, side, side, 0, 0, side, side);
       return canvas.toDataURL("image/png");
     } finally {
       image.close();
@@ -53,5 +67,7 @@
     });
   }
 
-  globalThis.SkyPlanet = Object.freeze({ radius, rings, slices, normalizeTexture, importTexture, pngBytes, vertices });
+  globalThis.SkyPlanet = Object.freeze({
+    radius, rings, slices, maxTextureSize, pixelArtMaxSize, normalizeTexture, isDiskTexture, importTexture, pngBytes, vertices
+  });
 })();

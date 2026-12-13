@@ -111,7 +111,6 @@
   const CLOUD_BASE = (192 - 64 + 0.33) * CLOUD_BLOCK;
   const CLOUD_TOP = CLOUD_BASE + 4 * CLOUD_BLOCK;
   const CLOUD_TEXTURE_SIZE = 256;
-  const PIXEL_ART_MAX_SIZE = 64;
   const mix = (a, b, t) => a + (b - a) * t;
   const rgb = hex => [1, 3, 5].map(offset => parseInt(hex.slice(offset, offset + 2), 16) / 255);
   const tint = (a, b, t) => a.map((channel, i) => mix(channel, b[i], t));
@@ -951,7 +950,7 @@
           if (resource.image !== image) {
             resource.image = image;
             const side = Math.max(image.naturalWidth, image.naturalHeight);
-            const filter = side <= PIXEL_ART_MAX_SIZE ? gl.NEAREST : gl.LINEAR;
+            const filter = side <= SkyPlanet.pixelArtMaxSize ? gl.NEAREST : gl.LINEAR;
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);

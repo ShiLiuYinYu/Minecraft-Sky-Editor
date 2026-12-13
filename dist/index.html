@@ -17,6 +17,7 @@
   <script defer src="workspace.js"></script>
   <script defer src="forge-layers.js"></script>
   <script defer src="export.js"></script>
+  <script defer src="project-file.js"></script>
   <script defer src="zip.js"></script>
   <script defer src="vanilla-sky.js"></script>
   <script defer src="editor.js"></script>
@@ -39,9 +40,13 @@
         </select>
         <button id="reset-layout" class="button subtle" type="button"><span data-icon="layout"></span>重置布局</button>
         <button id="reset" class="button subtle" type="button"><span data-icon="reset"></span>恢复默认</button>
+        <button id="open-project" class="button subtle" type="button" title="打开 .mcsky.json 工程"><span data-icon="folder"></span>打开工程</button>
+        <button id="download-project-file" class="button subtle" type="button" title="下载 .mcsky.json 工程"><span data-icon="download"></span>保存工程</button>
+        <input id="project-input" type="file" accept=".mcsky.json,.json" hidden>
         <button id="open-export" class="button primary" type="button"><span data-icon="code"></span>导出 Forge 工程</button>
       </div>
     </section>
+    <p id="project-status" role="status"></p>
     <section class="panel daylight" aria-labelledby="daylight-title">
       <div class="daylight-controls">
         <h2 id="daylight-title">昼夜时间轴</h2>
