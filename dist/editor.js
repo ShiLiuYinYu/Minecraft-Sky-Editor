@@ -1710,7 +1710,7 @@
     setPreset(SkyScene.defaults);
     resetPlayerView();
     resetSceneView();
-    rotationCenter.value = "self";
+    rotationCenter.value = "player";
     seconds = 0;
     showTerrain = true;
     $("#terrain").setAttribute("aria-pressed", "true");
