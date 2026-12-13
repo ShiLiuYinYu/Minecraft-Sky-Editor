@@ -5,7 +5,7 @@
   const curtainFields = [...daylightFields, "aurora", "gradient", "lowerSoftness", "upperSoftness", "curtainDensity", "streakDensity",
     "gapDensity", "gapDepth", "opacity", "ribbons", "verticalStretch", "wave", "speed"];
   const fields = {
-    sky: ["zenith", "horizon", "nadir"],
+    sky: ["dayZenith", "dayHorizon", "dayNadir", "zenith", "horizon", "nadir", "vanillaClouds", "vanillaCelestials"],
     stars: [...daylightFields, "stars", "starColor", "count", "brightness", "size", "twinkle", "seed", "starRange"],
     aurora: [...curtainFields, "noiseType", "auroraCount", "horizontalStretch", "auroraRange"],
     "sine-aurora": [...curtainFields, "auroraPath"],
@@ -44,7 +44,7 @@
   }
 
   function restore(saved, legacySettings) {
-    const grouped = [3, 4, 5, 6].includes(saved?.version);
+    const grouped = [3, 4, 5, 6, 7].includes(saved?.version);
     const current = grouped || saved?.version === 2;
     const savedNodes = current || saved?.version === 1 ? [...objects(saved.root)] : [];
     const savedObjects = new Map(savedNodes.map(node => [node.id, node]));
@@ -96,7 +96,7 @@
     const rendering = { id: "rendering", type: "group", name: "渲染对象", children };
     const firstAurora = [...objects(rendering)].find(node => SkyAurora.isType(node.type));
     return {
-      version: 6, nextIds,
+      version: 7, nextIds,
       root: {
         id: "scene", type: "group", name: "天空场景", children: [
           rendering,

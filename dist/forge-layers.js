@@ -19,26 +19,28 @@ import ${packageName}.SkyMesh.Color;
 import ${packageName}.SkyMesh.Point;
 
 final class SkyGradientLayer implements SkyLayer {
-    private static final Color ZENITH = Color.rgb(${hex(values.zenith)});
-    private static final Color HORIZON = Color.rgb(${hex(values.horizon)});
-    private static final Color NADIR = Color.rgb(${hex(values.nadir)});
+    private static final Color[] DAY = gradient(Color.rgb(${hex(values.dayZenith)}),
+            Color.rgb(${hex(values.dayHorizon)}), Color.rgb(${hex(values.dayNadir)}));
+    private static final Color[] NIGHT = gradient(Color.rgb(${hex(values.zenith)}),
+            Color.rgb(${hex(values.horizon)}), Color.rgb(${hex(values.nadir)}));
 
-    private final Color[] colors = new Color[SkyMesh.BANDS + 1];
-
-    SkyGradientLayer() {
+    private static Color[] gradient(Color zenith, Color horizon, Color nadir) {
+        Color[] colors = new Color[SkyMesh.BANDS + 1];
         for (int row = 0; row < colors.length; row++) {
             double y = Math.sin(SkyMesh.elevation(row));
-            colors[row] = y > 0 ? HORIZON.mix(ZENITH, Math.pow(y, 0.56))
-                    : HORIZON.mix(NADIR, Math.pow(-y, 0.35));
+            colors[row] = y > 0 ? horizon.mix(zenith, Math.pow(y, 0.56))
+                    : horizon.mix(nadir, Math.pow(-y, 0.35));
         }
+        return colors;
     }
 
     @Override
     public void render(BufferBuilder buffer, Matrix4f view, FrameTime time, float opacity) {
+        double night = time.nightOpacity();
         SkyMesh.beginColor(buffer);
+        Color lower = DAY[0].mix(NIGHT[0], night);
         for (int row = 0; row < SkyMesh.BANDS; row++) {
-            Color lower = colors[row];
-            Color upper = colors[row + 1];
+            Color upper = DAY[row + 1].mix(NIGHT[row + 1], night);
             for (int slice = 0; slice < SkyMesh.SLICES; slice++) {
                 Point a = SkyMesh.DOME[row][slice];
                 Point b = SkyMesh.DOME[row][slice + 1];
@@ -51,8 +53,75 @@ final class SkyGradientLayer implements SkyLayer {
                 SkyMesh.emit(buffer, view, c, upper, 1);
                 SkyMesh.emit(buffer, view, d, upper, 1);
             }
+            lower = upper;
         }
         SkyMesh.draw(buffer);
+    }
+}
+`;
+  }
+
+  function vanillaBackground(packageName) {
+    return `package ${packageName};
+
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.BufferBuilder;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import com.mojang.blaze3d.vertex.VertexFormat;
+import net.minecraft.client.Camera;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.FogRenderer;
+import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.util.Mth;
+import org.joml.Matrix4f;
+
+final class VanillaSkyBackground {
+    private VanillaSkyBackground() {}
+
+    static void render(BufferBuilder buffer, Matrix4f view, ClientLevel level, Camera camera, float partialTick) {
+        var color = level.getSkyColor(camera.getPosition(), partialTick);
+        FogRenderer.levelFogColor();
+        RenderSystem.defaultBlendFunc();
+        drawDisc(buffer, view, 16, (float) color.x, (float) color.y, (float) color.z);
+
+        float[] glow = level.effects().getSunriseColor(level.getTimeOfDay(partialTick), partialTick);
+        if (glow == null) return;
+
+        // Center the glow to the east at dawn and to the west at dusk.
+        float direction = Mth.sin(level.getSunAngle(partialTick)) < 0 ? -Mth.HALF_PI : Mth.HALF_PI;
+        Matrix4f glowView = new Matrix4f(view).rotateX(Mth.HALF_PI).rotateZ(direction);
+        RenderSystem.setShader(GameRenderer::getPositionColorShader);
+        buffer.begin(VertexFormat.Mode.TRIANGLE_FAN, DefaultVertexFormat.POSITION_COLOR);
+        buffer.vertex(glowView, 0, 100, 0).color(glow[0], glow[1], glow[2], glow[3]).endVertex();
+        for (int segment = 0; segment <= 16; segment++) {
+            float angle = Mth.TWO_PI * segment / 16;
+            float vertical = Mth.cos(angle);
+            buffer.vertex(glowView, 120 * Mth.sin(angle), 120 * vertical, -40 * vertical * glow[3])
+                    .color(glow[0], glow[1], glow[2], 0).endVertex();
+        }
+        SkyMesh.draw(buffer);
+    }
+
+    static void renderBelowHorizon(BufferBuilder buffer, Matrix4f view, ClientLevel level, float partialTick) {
+        var player = Minecraft.getInstance().player;
+        if (player != null && player.getEyePosition(partialTick).y < level.getLevelData().getHorizonHeight(level)) {
+            drawDisc(buffer, view, -4, 0, 0, 0);
+        }
+    }
+
+    private static void drawDisc(BufferBuilder buffer, Matrix4f view, float height, float red, float green, float blue) {
+        RenderSystem.setShader(GameRenderer::getPositionShader);
+        RenderSystem.setShaderColor(red, green, blue, 1);
+        buffer.begin(VertexFormat.Mode.TRIANGLE_FAN, DefaultVertexFormat.POSITION);
+        buffer.vertex(view, 0, height, 0).endVertex();
+        float radiusX = Math.copySign(512, height);
+        for (int segment = 0; segment <= 8; segment++) {
+            float angle = Mth.PI * (segment - 4) / 4;
+            buffer.vertex(view, radiusX * Mth.cos(angle), height, 512 * Mth.sin(angle)).endVertex();
+        }
+        SkyMesh.draw(buffer);
+        RenderSystem.setShaderColor(1, 1, 1, 1);
     }
 }
 `;
@@ -383,5 +452,5 @@ final class SkyMesh {
 `;
   }
 
-  globalThis.ForgeSkyLayers = Object.freeze({ gradient, stars, aurora, planet, mesh, region });
+  globalThis.ForgeSkyLayers = Object.freeze({ gradient, vanillaBackground, stars, aurora, planet, mesh, region });
 })();

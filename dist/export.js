@@ -9,7 +9,7 @@
     + "else enum extends final finally float for goto if implements import instanceof int interface long native new "
     + "package private protected public return short static strictfp super switch synchronized this throw throws transient "
     + "try void volatile while true false null var yield record sealed permits").split(" "));
-  const typeNames = new Set(("AuroraLayer PlanetLayer SkyGradientLayer StarfieldLayer SkyLayer SkyMesh SkyWorkshopMod "
+  const typeNames = new Set(("AuroraLayer PlanetLayer SkyGradientLayer VanillaSkyBackground StarfieldLayer SkyLayer SkyMesh SkyWorkshopMod "
     + "BufferBuilder BufferUploader DefaultVertexFormat PoseStack Tesselator VertexFormat GlStateManager "
     + "RenderSystem Camera ClientLevel DimensionSpecialEffects GameRenderer ShaderInstance Matrix4f ResourceLocation "
     + "FogType LivingEntity MobEffects Dist RegisterDimensionSpecialEffectsEvent SubscribeEvent Mod Runnable Math "
@@ -36,16 +36,36 @@
     return errors;
   }
 
-  function scene(packageName, className, modId, effectsId, layers, hasAurora, hasPlanet) {
+  function normalizeReplacements(settings) {
+    return {
+      replaceSky: typeof settings?.replaceSky === "boolean" ? settings.replaceSky : settings?.keepVanillaSky === false,
+      replaceSun: settings?.replaceSun === true,
+      replaceMoon: settings?.replaceMoon === true,
+      replaceClouds: settings?.replaceClouds === true
+    };
+  }
+
+  function scene(packageName, className, modId, effectsId, layers, hasAurora, hasPlanet, hasCustomSky, replacements) {
+    const { replaceSky, replaceSun, replaceMoon, replaceClouds } = replacements;
+    const renderCelestials = "renderCelestials(buffer, rotatingView.set(view), level, partialTick, time.skyAngle());";
+    const background = !replaceSky ? `
+            VanillaSkyBackground.render(buffer, view, level, camera, partialTick);
+            ${renderCelestials}
+            VanillaSkyBackground.renderBelowHorizon(buffer, view, level, partialTick);` : hasCustomSky ? "" : `
+            ${renderCelestials}`;
     return `package ${packageName};
 
+import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.BufferBuilder;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.Tesselator;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import net.minecraft.client.Camera;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.DimensionSpecialEffects;
+import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.ShaderInstance;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.effect.MobEffects;
@@ -64,6 +84,11 @@ ${hasPlanet ? `\nimport ${packageName}.SkyMesh.Point;\nimport ${packageName}.Sky
 @Mod.EventBusSubscriber(modid = "${modId}", value = Dist.CLIENT, bus = Mod.EventBusSubscriber.Bus.MOD)
 public final class ${className} extends DimensionSpecialEffects.OverworldEffects {
     private static final ResourceLocation EFFECTS_ID = Objects.requireNonNull(ResourceLocation.tryParse("${effectsId}"));
+    private static final boolean REPLACE_SUN = ${replaceSun};
+    private static final boolean REPLACE_MOON = ${replaceMoon};
+    private static final boolean REPLACE_CLOUDS = ${replaceClouds};
+    private static final ResourceLocation SUN = Objects.requireNonNull(ResourceLocation.tryParse("minecraft:textures/environment/sun.png"));
+    private static final ResourceLocation MOON = Objects.requireNonNull(ResourceLocation.tryParse("minecraft:textures/environment/moon_phases.png"));
 
     private static final List<SkyLayer.Entry> LAYERS = List.of(
 ${layers.map(layer => "            " + layer).join(",\n")}
@@ -84,15 +109,21 @@ ${hasAurora ? `    @SubscribeEvent
     }
 
 ` : ""}    @Override
+    public boolean renderClouds(ClientLevel level, int ticks, float partialTick, PoseStack poseStack,
+                                double camX, double camY, double camZ, Matrix4f projectionMatrix) {
+        return REPLACE_CLOUDS;
+    }
+
+    @Override
     public boolean renderSky(ClientLevel level, int ticks, float partialTick, PoseStack poseStack,
                              Camera camera, Matrix4f projectionMatrix, boolean isFoggy, Runnable setupFog) {
+        setupFog.run();
         if (isFoggy || camera.getFluidInCamera() != FogType.NONE
                 || camera.getEntity() instanceof LivingEntity living
                 && (living.hasEffect(MobEffects.BLINDNESS) || living.hasEffect(MobEffects.DARKNESS))) {
-            return false;
+            return true;
         }
 
-        setupFog.run();
         float[] shaderColor = RenderSystem.getShaderColor().clone();
         ShaderInstance previousShader = RenderSystem.getShader();
         RenderSystem.setShaderColor(1, 1, 1, 1);
@@ -108,7 +139,7 @@ ${hasAurora ? `    @SubscribeEvent
                     (ticks + (double) partialTick) / ${SkyDaylight.ticksPerSecond}.0, dayTick, dimension.timeOfDay(worldDayTime));
             Matrix4f rotatingView = new Matrix4f();
             double nightOpacity = time.nightOpacity();
-            BufferBuilder buffer = Tesselator.getInstance().getBuilder();
+            BufferBuilder buffer = Tesselator.getInstance().getBuilder();${background}
             for (SkyLayer.Entry entry : LAYERS) {
                 float opacity = entry.period().opacity(nightOpacity);
                 if (opacity <= 0) continue;
@@ -118,7 +149,10 @@ ${hasAurora ? `    @SubscribeEvent
                     float rotation = (float) ((time.skyAngle() - (double) entry.referenceAngle()) * SkyMesh.TAU);
                     layerView = rotatingView.set(view).rotateZ(rotation);
                 }
-                entry.layer().render(buffer, layerView, time, opacity);
+                entry.layer().render(buffer, layerView, time, opacity);${hasCustomSky ? `
+                if (entry.layer() instanceof SkyGradientLayer) {
+                    ${renderCelestials}
+                }` : ""}
             }
         } finally {
             RenderSystem.defaultBlendFunc();
@@ -130,6 +164,46 @@ ${hasAurora ? `    @SubscribeEvent
         }
 
         return true;
+    }
+
+    private static void renderCelestials(BufferBuilder buffer, Matrix4f view, ClientLevel level,
+                                         float partialTick, float skyAngle) {
+        if (REPLACE_SUN && REPLACE_MOON) return;
+        float weatherOpacity = 1 - level.getRainLevel(partialTick);
+        if (weatherOpacity <= 0) return;
+        view.rotateY((float) (-Math.PI / 2)).rotateX((float) (skyAngle * SkyMesh.TAU));
+        int previousTexture = RenderSystem.getShaderTexture(0);
+        RenderSystem.setShader(GameRenderer::getPositionTexShader);
+        RenderSystem.blendFuncSeparate(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE,
+                GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ZERO);
+        RenderSystem.setShaderColor(1, 1, 1, weatherOpacity);
+        try {
+            if (!REPLACE_SUN) {
+                RenderSystem.setShaderTexture(0, SUN);
+                drawCelestialQuad(buffer, view, 100, 30, 0, 0, 1, 1);
+            }
+            if (!REPLACE_MOON) {
+                int phase = level.getMoonPhase();
+                float u = (phase % 4) / 4.0F;
+                float v = (phase / 4) / 2.0F;
+                RenderSystem.setShaderTexture(0, MOON);
+                drawCelestialQuad(buffer, view, -100, 20, u + 0.25F, v, u, v + 0.5F);
+            }
+        } finally {
+            RenderSystem.setShaderTexture(0, previousTexture);
+            RenderSystem.setShaderColor(1, 1, 1, 1);
+            RenderSystem.defaultBlendFunc();
+        }
+    }
+
+    private static void drawCelestialQuad(BufferBuilder buffer, Matrix4f view, float height, float halfSize,
+                                          float left, float near, float right, float far) {
+        buffer.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX);
+        buffer.vertex(view, -halfSize, height, -halfSize).uv(left, near).endVertex();
+        buffer.vertex(view, halfSize, height, -halfSize).uv(right, near).endVertex();
+        buffer.vertex(view, halfSize, height, halfSize).uv(right, far).endVertex();
+        buffer.vertex(view, -halfSize, height, halfSize).uv(left, far).endVertex();
+        SkyMesh.draw(buffer);
     }
 }
 `;
@@ -208,7 +282,7 @@ void main() {
     };
   }
 
-  function modFiles(packageName, modId, projectName, effectsId, hasPlanet) {
+  function modFiles(packageName, modId, projectName, effectsId, hasPlanet, replaceSky) {
     return {
       "README.md": `# ${projectName}
 
@@ -224,7 +298,9 @@ void main() {
 
 场景类中的 LAYERS 列表按编辑器中的顺序创建图层。极光实例的着色器位于 \`src/main/resources/assets/${modId}/shaders/core/sky_workshop/\`，以对象 ID 命名。${hasPlanet ? "行星实例使用 textures/sky_workshop/ 下以对象 ID 命名的 PNG 贴图。" : ""}
 
-天空罩使用编辑器设置的天顶、地平线和天底颜色。极光、星空和行星沿用各自的旋转开关、距日出时间和显示时段。图层收到的昼夜时间来自当前维度，设置了 \`fixed_time\` 的维度使用该固定时刻。
+${replaceSky ? "天空罩使用编辑器设置的白天和夜晚配色。" : "天空背景使用游戏提供的天空色和晨昏色，在编辑器图层下方绘制原版样式的天空罩和晨昏光晕。"}极光、星空和行星沿用各自的旋转开关、距日出时间和显示时段。图层收到的昼夜时间来自当前维度，设置了 \`fixed_time\` 的维度使用该固定时刻。
+
+场景类的 \`REPLACE_SUN\`、\`REPLACE_MOON\` 和 \`REPLACE_CLOUDS\` 保存导出时的替换选项。相应选项为 \`true\` 时，维度跳过该项原版渲染。保留的日月使用 Minecraft 纹理、时间和当前世界月相，保留的云层遵循游戏客户端的云设置。
 
 接入已有模组时，合并各效果、场景类和 assets 下的资源，并让导出时的 Mod ID 与实际模组一致。将目标维度类型 JSON 的 effects 字段设为 \`${effectsId}\`。
 `,
@@ -313,8 +389,11 @@ side = "BOTH"
     const data = resources + "data/" + modId + "/";
     const assets = resources + "assets/" + modId + "/";
     const effectsFolder = "sky_workshop/" + effectsPath + "/";
+    const replacements = normalizeReplacements(config);
+    const { replaceSky } = replacements;
     const hasAurora = layers.some(layer => SkyAurora.isType(layer.type));
     const hasPlanet = layers.some(({ type, properties }) => type === "planet" && properties.planet && properties.planetTexture);
+    const hasCustomSky = replaceSky && layers.some(layer => layer.type === "sky");
     const files = {
       [java + "SkyLayer.java"]: layerInterface(packageName),
       [java + "SkyMesh.java"]: ForgeSkyLayers.mesh(packageName),
@@ -325,7 +404,7 @@ import net.minecraftforge.fml.common.Mod;
 @Mod("${modId}")
 public final class SkyWorkshopMod {}
 `,
-      ...modFiles(packageName, modId, projectName, effectsId, hasPlanet),
+      ...modFiles(packageName, modId, projectName, effectsId, hasPlanet, replaceSky),
       [data + "dimension_type/" + effectsPath + ".json"]: json({
         effects: effectsId, natural: true, coordinate_scale: 1, ultrawarm: false,
         has_skylight: true, has_ceiling: false, ambient_light: 0, min_y: -64, height: 384,
@@ -342,6 +421,7 @@ public final class SkyWorkshopMod {}
         }
       })
     };
+    if (!replaceSky) files[java + "VanillaSkyBackground.java"] = ForgeSkyLayers.vanillaBackground(packageName);
     const instances = [];
     const addLayer = (source, { followSky = false, displayPeriod = "all", sunriseOffset } = {}) => {
       const reference = SkyDaylight.referenceAngle(sunriseOffset);
@@ -351,6 +431,7 @@ public final class SkyWorkshopMod {}
     if (hasPlanet) files[java + "PlanetLayer.java"] = ForgeSkyLayers.planet(packageName);
     for (const { id, type, properties } of layers) {
       if (type === "sky") {
+        if (!replaceSky) continue;
         files[java + "SkyGradientLayer.java"] = ForgeSkyLayers.gradient(packageName, properties);
         addLayer("new SkyGradientLayer()");
       } else if (type === "stars") {
@@ -369,9 +450,9 @@ public final class SkyWorkshopMod {}
         addLayer(`new PlanetLayer("${modId}:${texture}", ${ForgeSkyLayers.region(properties.planetRange)}, ${properties.planetTextureScale ?? 1})`, properties);
       }
     }
-    const source = scene(packageName, className, modId, effectsId, instances, hasAurora, hasPlanet);
+    const source = scene(packageName, className, modId, effectsId, instances, hasAurora, hasPlanet, hasCustomSky, replacements);
     return { projectName, effectsId, files: { [java + className + ".java"]: source, ...files } };
   }
 
-  globalThis.SkyExport = Object.freeze({ identity, validate, generate });
+  globalThis.SkyExport = Object.freeze({ identity, normalizeReplacements, validate, generate });
 })();

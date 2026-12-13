@@ -18,6 +18,7 @@
   <script defer src="forge-layers.js"></script>
   <script defer src="export.js"></script>
   <script defer src="zip.js"></script>
+  <script defer src="vanilla-sky.js"></script>
   <script defer src="editor.js"></script>
 </head>
 <body>
@@ -32,8 +33,8 @@
       <h1 id="title">天空渲染编辑器</h1>
       <div class="actions">
         <select id="preview-mode" class="button subtle" aria-label="预览模式">
-          <option value="">标准预览</option>
-          <option value="#preview-lite">轻量预览</option>
+          <option value="#preview-standard">标准预览</option>
+          <option value="#preview-lite" selected>轻量预览</option>
           <option value="#preview-off">关闭预览</option>
         </select>
         <button id="reset-layout" class="button subtle" type="button"><span data-icon="layout"></span>重置布局</button>
@@ -172,6 +173,14 @@
         <label>Mod ID<input id="mod-id" spellcheck="false" required></label>
         <label>效果路径<input id="effects-path" spellcheck="false" required></label>
       </form>
+      <fieldset class="export-replacements">
+        <legend>原版天空</legend>
+        <label><input type="checkbox" id="replace-sky">替换天空罩</label>
+        <label><input type="checkbox" id="replace-sun">替换太阳</label>
+        <label><input type="checkbox" id="replace-moon">替换月亮</label>
+        <label><input type="checkbox" id="replace-clouds">替换云层</label>
+        <p class="help">勾选「替换天空罩」后，导出维度使用编辑器中的天空罩配色。</p>
+      </fieldset>
       <p id="export-error" class="export-error" role="status" hidden></p>
       <div class="code-header"><select id="project-files" aria-label="选择要预览的工程文件"></select><button class="button subtle" type="button" id="copy-markdown">复制 Markdown 代码块</button></div>
       <pre id="file-preview" tabindex="0" aria-label="工程文件内容"><code id="file-content"></code><img id="texture-preview" alt="行星贴图" hidden></pre>
