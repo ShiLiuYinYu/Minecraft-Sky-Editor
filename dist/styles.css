@@ -165,9 +165,9 @@ svg { width: 16px; height: 16px; display: block; }
 .tree-add-choices .button { min-height: 28px; padding: 0 8px; font-size: 13px; }
 .tree-name-field { flex: 1 0 100%; min-width: 0; }
 .tree-name-field input { width: 100%; padding: 4px 7px; color: #e7f1ed; background: #15191a; border: 1px solid #3a4343; border-radius: 5px; }
-.presets { flex: none; padding: 10px 8px 8px; border-top: 1px solid var(--line); }
-.presets h3 { font-size: 12px; margin: 0 5px 7px; color: #c1ceca; }
-.preset-list { display: grid; gap: 4px; }
+.presets { padding-top: 10px; border-top: 1px solid var(--line); }
+.presets h4 { font-size: 13px; margin: 0 0 7px; color: #c1ceca; }
+.preset-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 105px), 1fr)); gap: 4px; }
 .preset { text-align: left; display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 4px 7px; color: #dae5e2; background: #1b2021; border: 1px solid var(--line); border-radius: 5px; font-size: 13px; }
 .preset:hover { background: #222828; }
 .preset[aria-pressed="true"] { border-color: #6fa98b; background: #22312b; color: #d4f8e4; }
@@ -254,7 +254,6 @@ pre { margin: 0; border: 1px solid #333e3d; border-radius: 0 0 7px 7px; padding:
   .viewport { min-height: 260px; height: clamp(275px, 45vh, 440px); }
   .viewport:fullscreen, .viewport.expanded { height: 100%; }
   .scene-tree { max-height: 210px; }
-  .preset-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .settings-content { max-height: 520px; }
 }
 @media (max-width: 530px) {

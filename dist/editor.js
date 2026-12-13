@@ -147,27 +147,13 @@
     return node;
   }
 
-  const presetButtons = SkyScene.presets.map(({ name, settings: preset }) => {
-    const button = element("button", "preset");
-    button.type = "button";
-    const swatch = element("span", "preset-swatch");
-    swatch.style.backgroundImage = SkyScene.gradientCss(preset.gradient);
-    button.append(swatch, element("span", "", name));
-    button.addEventListener("click", () => {
-      setPreset(preset);
-      setPlayerView({ ...playerHome, yaw: skyFacing() });
-    });
-    $("#presets").append(button);
-    return button;
-  });
-  function presetSignature(properties) {
-    return JSON.stringify(Object.keys(properties).sort().map(key => properties[key]));
-  }
-  function presetAurora() {
+  const presetTypes = new Set(["sky", "stars", "aurora", "sine-aurora"]);
+
+  function viewAurora() {
     return SkyAurora.isType(selectedObject?.type) ? selectedObject : layers.find(node => SkyAurora.isType(node.type));
   }
   function skyFacing() {
-    const aurora = presetAurora();
+    const aurora = viewAurora();
     return aurora ? SkyScene.auroraFacing(aurora.properties) : SkySceneDocument.cameraDefaults.yaw;
   }
   function presetProperties(type, normalized) {
@@ -183,18 +169,49 @@
     delete properties.vanillaCelestials;
     return properties;
   }
-  const presetSignatures = Object.fromEntries(["aurora", "sine-aurora"].map(type => [type,
-    SkyScene.presets.map(({ settings: preset }) => {
-      const normalized = SkyScene.normalize(preset);
-      return presetSignature(Object.assign({}, ...["sky", "stars", type].map(key => presetProperties(key, normalized))));
-    })]));
-  function markPresets() {
-    const aurora = presetAurora();
-    const signature = presetSignature(Object.assign({}, ...layers
-      .filter(node => node.type === "sky" || node.type === "stars" || node === aurora)
-      .map(node => presetProperties(node.type, node.properties))));
-    presetButtons.forEach((button, index) => button.setAttribute("aria-pressed",
-      signature === presetSignatures[aurora?.type ?? "aurora"][index]));
+  function presetControls(node) {
+    const section = element("section", "presets");
+    const heading = element("h4", "", "预设");
+    heading.id = "object-presets-title";
+    section.setAttribute("aria-labelledby", heading.id);
+    const list = element("div", "preset-list");
+    const entries = SkyScene.presets.map(({ name, settings }, index) => {
+      const properties = presetProperties(node.type, SkyScene.normalize(settings));
+      const button = element("button", "preset");
+      button.type = "button";
+      const swatch = element("span", "preset-swatch");
+      if (node.type === "sky") {
+        const { zenith, horizon, nadir } = properties;
+        swatch.style.backgroundImage = `linear-gradient(${zenith}, ${horizon}, ${nadir})`;
+      } else if (node.type === "stars") {
+        swatch.style.backgroundColor = properties.starColor;
+      } else {
+        swatch.style.backgroundImage = SkyScene.gradientCss(properties.gradient);
+      }
+      button.append(swatch, element("span", "", name));
+      button.addEventListener("click", () => {
+        const scrollTop = panel.scrollTop;
+        const open = [...panel.querySelectorAll("details")].map(details => details.open);
+        node.properties = { ...node.properties, ...properties };
+        drawControls();
+        panel.querySelectorAll("details").forEach((details, i) => { details.open = open[i]; });
+        updateSettings();
+        const current = panel.querySelectorAll(".preset")[index];
+        panel.scrollTop = scrollTop;
+        current.focus({ preventScroll: true });
+        current.scrollIntoView({ block: "nearest" });
+      });
+      list.append(button);
+      return [button, JSON.stringify(properties)];
+    });
+    function refresh() {
+      const signature = JSON.stringify(presetProperties(node.type, node.properties));
+      for (const [button, preset] of entries) button.setAttribute("aria-pressed", signature === preset);
+    }
+    sliderUpdates.set("presets", refresh);
+    refresh();
+    section.append(heading, list);
+    return section;
   }
 
   const panel = $("#settings-content");
@@ -284,22 +301,20 @@
 
   function updateSettings() {
     const saved = persist();
-    markPresets();
     refreshSliders();
     redraw = true;
     return saved;
   }
 
-  function setPreset(preset) {
-    const normalized = SkyScene.normalize(preset);
-    const aurora = presetAurora();
+  function resetPresetSettings() {
+    const normalized = SkyScene.normalize(SkyScene.defaults);
+    const aurora = viewAurora();
     for (const node of layers) {
       if (node.type === "sky" || node.type === "stars" || node === aurora) {
         node.properties = { ...node.properties, ...presetProperties(node.type, normalized) };
       }
     }
     updateSettings();
-    drawControls();
   }
 
   function change(key, value) {
@@ -904,6 +919,7 @@
       remove.addEventListener("click", () => deleteObject(node));
       controls.append(remove);
     }
+    if (presetTypes.has(type)) controls.append(presetControls(node));
     panel.replaceChildren(title, controls);
   }
 
@@ -924,7 +940,6 @@
       focusTreeItem(item, false);
     }
     sceneTools.select(node);
-    markPresets();
     drawControls();
   }
 
@@ -1729,7 +1744,7 @@
   $("#home-view").addEventListener("click", resetSceneView);
   $("#home-player").addEventListener("click", resetPlayerView);
   $("#reset").addEventListener("click", () => {
-    setPreset(SkyScene.defaults);
+    resetPresetSettings();
     resetPlayerView();
     resetSceneView();
     rotationCenter.value = "player";
@@ -1911,7 +1926,6 @@
   // Frame the scene after applying the saved panel sizes.
   resetSceneView();
   showPauseState();
-  markPresets();
   sceneTools.select(null);
   persist();
   attachRenderer(canvas);
