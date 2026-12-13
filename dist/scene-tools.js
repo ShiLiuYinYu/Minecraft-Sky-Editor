@@ -14,7 +14,7 @@
       scale: [["size", "星星角半径", "x"], ["rangeInner", "范围内角", "y"], ["rangeOuter", "范围外角", "y"]]
     },
     planet: {
-      move: [["rangeYaw", "中心方位", "x"], ["rangePitch", "中心仰角", "y"]],
+      move: [["rangeYaw", "中心方位", "y", -1], ["rangePitch", "中心仰角", "x", -1]],
       rotate: [["rangeRoll", "贴图旋转", "x"]],
       scale: [["rangeRadius", "行星角半径", "x"]]
     },
@@ -42,7 +42,7 @@
     let tool = "select";
     let frame;
 
-    function createHandle([key, label, axis]) {
+    function createHandle([key, label, axis, dragSign = 1]) {
       const node = selected;
       const handle = document.createElement("button");
       const [min, max, step] = ranges[key];
@@ -70,7 +70,7 @@
       handle.addEventListener("pointermove", event => {
         if (selected !== node || drag?.id !== event.pointerId) return;
         const travel = Math.max(180, Math.min(360, canvas.clientHeight));
-        const delta = (coordinate(event) - drag.start) * (max - min) / travel;
+        const delta = dragSign * (coordinate(event) - drag.start) * (max - min) / travel;
         write(key, Math.round((drag.value + delta) / step) * step);
       });
       const cancel = () => {
@@ -183,7 +183,7 @@
           }
         });
         if (index < 0) return null;
-        const update = frame.pathDrag(selected.properties.auroraPath[index]);
+        const update = frame.pathDrag(selected.id, index);
         return { index, update: (x, y) => update(points[index][0] + x - clientX, points[index][1] + y - clientY) };
       },
       planetDrag(clientX, clientY) {

@@ -165,6 +165,9 @@
   function presetProperties(type, normalized) {
     const properties = SkySceneDocument.propertiesFor(type, normalized);
     delete properties.auroraPath;
+    delete properties.followSky;
+    delete properties.displayPeriod;
+    delete properties.sunriseOffset;
     return properties;
   }
   const presetSignatures = Object.fromEntries(["aurora", "sine-aurora"].map(type => [type,
@@ -209,6 +212,9 @@
   function change(key, value) {
     const normalized = SkyScene.normalize({ ...selectedObject.properties, [key]: value });
     if (selectedObject.type === "sine-aurora") normalized.auroraPath = selectedObject.properties.auroraPath;
+    if (key === "followSky" && !value && normalized.displayPeriod === null) {
+      normalized.displayPeriod = SkyDaylight.defaultDisplayPeriod;
+    }
     selectedObject.properties = SkySceneDocument.propertiesFor(selectedObject.type, normalized);
     updateSettings();
   }
@@ -480,7 +486,8 @@
     number.min = displayValue(min);
     number.max = displayValue(max);
     number.step = displayValue(step);
-    number.setAttribute("aria-label", label + (unit === "%" ? "（百分比）" : unit ? "（度）" : ""));
+    const unitLabel = unit === "%" ? "百分比" : unit === "°" ? "度" : unit;
+    number.setAttribute("aria-label", label + (unitLabel ? `（${unitLabel}）` : ""));
     input.type = "range";
     input.setAttribute("aria-label", label);
     input.min = min;
@@ -619,6 +626,47 @@
     return editor;
   }
 
+  function daylightControls(node) {
+    const controls = element("div", "controls section-fields");
+    const section = element("details", "control-section");
+    section.open = true;
+    section.append(element("summary", "", "昼夜与旋转"), controls);
+
+    const rotation = element("div", "rotation-setting", "随原版天空旋转");
+    const toggle = element("button", "switch");
+    toggle.type = "button";
+    toggle.setAttribute("role", "switch");
+    toggle.setAttribute("aria-label", "随原版天空旋转");
+    toggle.addEventListener("click", () => change("followSky", !node.properties.followSky));
+    rotation.append(toggle);
+
+    const offset = element("div");
+    const reference = element("p", "help");
+    offset.append(slider(["sunriseOffset", "距日出时间", "秒"]), reference);
+
+    const label = element("label", "number-field", "显示时段");
+    const period = element("select");
+    const legacy = new Option("沿用旧场景（全天）", "");
+    legacy.disabled = true;
+    if (node.properties.displayPeriod === null) period.add(legacy);
+    for (const [value, name] of Object.entries(SkyDaylight.displayPeriods)) period.add(new Option(name, value));
+    period.addEventListener("change", () => change("displayPeriod", period.value));
+    label.append(period);
+    controls.append(rotation, offset, label);
+
+    const refresh = () => {
+      toggle.setAttribute("aria-checked", node.properties.followSky);
+      offset.hidden = !node.properties.followSky;
+      const time = SkyDaylight.format(SkyDaylight.referenceTick(node.properties.sunriseOffset));
+      reference.textContent = `负值为日出前。编辑方位对应时间轴 ${time}。`;
+      if (node.properties.displayPeriod !== null) legacy.remove();
+      period.value = node.properties.displayPeriod ?? "";
+    };
+    sliderUpdates.set("daylight", refresh);
+    refresh();
+    return section;
+  }
+
   function drawControls() {
     sliderUpdates.clear();
     if (!selectedObject) {
@@ -668,6 +716,7 @@
     }
 
     const controls = element("div", "controls");
+    if (type !== "sky") controls.append(daylightControls(node));
     if (SkyAurora.isType(type)) {
       const path = type === "sine-aurora";
       if (path) controls.append(pathControls(node));
@@ -1015,6 +1064,7 @@
   let redraw = true;
   let seconds = 0;
   let previousFrame;
+  let lastPreviewDraw = -Infinity;
   const daylightSlider = $("#daylight-position");
   const daylightPlay = $("#daylight-play");
   const daylightTime = $("#daylight-time");
@@ -1024,6 +1074,13 @@
   let daylightPlayback = null;
   const previews = new Map();
   const previewOff = location.hash === "#preview-off";
+  const lightweightPreview = location.hash === "#preview-lite";
+  const previewMode = $("#preview-mode");
+  previewMode.value = previewOff ? "#preview-off" : lightweightPreview ? "#preview-lite" : "";
+  previewMode.addEventListener("change", () => {
+    location.hash = previewMode.value;
+    location.reload();
+  });
   const movementKeys = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE"]);
   const pressedKeys = new Set();
   let fastMove = false;
@@ -1207,7 +1264,7 @@
       redraw = true;
     }
     previousFrame = now;
-    if (redraw && hasPreview) {
+    if (redraw && hasPreview && (!lightweightPreview || now - lastPreviewDraw >= 1000 / 30)) {
       const options = {
         playerView, showTerrain, showSkybox, showBounds, planetImages,
         editPath: sceneTools.tool === "path" ? selectedObject.id : null,
@@ -1218,6 +1275,7 @@
       if (sceneRenderer) sceneTools.layout(sceneRenderer(layers, sceneView, frameTime, options));
       playerRenderer?.(layers, playerView, frameTime, options);
       redraw = false;
+      lastPreviewDraw = now;
     }
     requestAnimationFrame(animate);
   }
@@ -1227,15 +1285,29 @@
     return preview?.visible ? preview.render : null;
   }
 
+  function showPreviewError(preview, message) {
+    preview.render = null;
+    preview.error.textContent = message;
+    preview.error.hidden = false;
+  }
+
   function startPreview(target, preview) {
     if (preview.render !== undefined) return;
     try {
-      preview.render = SkyScene.createRenderer(target);
+      const render = SkyScene.createRenderer(target, { lightweight: lightweightPreview });
+      preview.render = (...args) => {
+        try {
+          return render(...args);
+        } catch (error) {
+          console.error("Sky preview draw failed", target.id, error);
+          showPreviewError(preview, "此视口绘制失败。可以切换预览模式重试，或继续在层级中编辑。");
+          return null;
+        }
+      };
       preview.error.hidden = true;
-    } catch {
-      preview.render = null;
-      preview.error.textContent = "当前浏览器无法启用 WebGL 2 预览。仍可在层级中选择对象并编辑。";
-      preview.error.hidden = false;
+    } catch (error) {
+      console.error("Sky preview initialization failed", target.id, error);
+      showPreviewError(preview, "当前浏览器无法启用 WebGL 2 预览。仍可在层级中选择对象并编辑。");
     }
   }
 
@@ -1263,10 +1335,8 @@
     visibilityObserver.observe(target);
     target.addEventListener("webglcontextlost", event => {
       event.preventDefault();
-      preview.render = null;
       if (target === canvas) sceneTools.layout(null);
-      error.textContent = "预览暂时中断，正在等待浏览器恢复。";
-      error.hidden = false;
+      showPreviewError(preview, "预览暂时中断，正在等待浏览器恢复。");
     });
     target.addEventListener("webglcontextrestored", () => {
       preview.render = undefined;

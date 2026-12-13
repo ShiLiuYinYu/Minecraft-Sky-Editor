@@ -1,14 +1,15 @@
 (() => {
   "use strict";
 
-  const curtainFields = ["aurora", "gradient", "lowerSoftness", "upperSoftness", "curtainDensity", "streakDensity",
+  const daylightFields = ["followSky", "displayPeriod", "sunriseOffset"];
+  const curtainFields = [...daylightFields, "aurora", "gradient", "lowerSoftness", "upperSoftness", "curtainDensity", "streakDensity",
     "gapDensity", "gapDepth", "opacity", "ribbons", "verticalStretch", "wave", "speed"];
   const fields = {
     sky: ["zenith", "horizon", "nadir"],
-    stars: ["stars", "starColor", "count", "brightness", "size", "twinkle", "seed", "starRange"],
+    stars: [...daylightFields, "stars", "starColor", "count", "brightness", "size", "twinkle", "seed", "starRange"],
     aurora: [...curtainFields, "noiseType", "auroraCount", "horizontalStretch", "auroraRange"],
     "sine-aurora": [...curtainFields, "auroraPath"],
-    planet: ["planet", "planetTexture", "planetTextureScale", "planetRange"]
+    planet: [...daylightFields, "planet", "planetTexture", "planetTextureScale", "planetRange"]
   };
   const cameraDefaults = { yaw: 0, pitch: 17, fov: 52 };
   const cameraRanges = { yaw: [0, 359, 1], pitch: [-89, 89, 1], fov: [24, 95, 0.5] };
@@ -43,13 +44,14 @@
   }
 
   function restore(saved, legacySettings) {
-    const grouped = saved?.version === 3 || saved?.version === 4;
+    const grouped = [3, 4, 5, 6].includes(saved?.version);
     const current = grouped || saved?.version === 2;
     const savedNodes = current || saved?.version === 1 ? [...objects(saved.root)] : [];
     const savedObjects = new Map(savedNodes.map(node => [node.id, node]));
+    const displayPeriod = !saved && !legacySettings ? SkyDaylight.defaultDisplayPeriod : null;
     const layer = (id, type, name, node = savedObjects.get(id)) => ({
       id, type, name: displayName(node?.name, name), previewVisible: node?.previewVisible !== false,
-      properties: propertiesFor(type, SkyScene.normalize({ ...legacySettings, ...node?.properties }))
+      properties: propertiesFor(type, SkyScene.normalize({ displayPeriod, ...legacySettings, ...node?.properties }))
     });
     const sky = layer("sky-1", "sky", "天空罩");
     const stars = layer("stars-1", "stars", "星空");
@@ -94,7 +96,7 @@
     const rendering = { id: "rendering", type: "group", name: "渲染对象", children };
     const firstAurora = [...objects(rendering)].find(node => SkyAurora.isType(node.type));
     return {
-      version: 4, nextIds,
+      version: 6, nextIds,
       root: {
         id: "scene", type: "group", name: "天空场景", children: [
           rendering,
@@ -112,7 +114,7 @@
     if (type === "group") node.children = [];
     else {
       node.previewVisible = true;
-      node.properties = propertiesFor(type, SkyScene.normalize({ [type]: true }));
+      node.properties = propertiesFor(type, SkyScene.normalize({ [type]: true, displayPeriod: SkyDaylight.defaultDisplayPeriod }));
     }
     scene.root.children[0].children.push(node);
     return node;

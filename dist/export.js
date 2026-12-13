@@ -65,7 +65,7 @@ ${hasPlanet ? `\nimport ${packageName}.SkyMesh.Point;\nimport ${packageName}.Sky
 public final class ${className} extends DimensionSpecialEffects.OverworldEffects {
     private static final ResourceLocation EFFECTS_ID = Objects.requireNonNull(ResourceLocation.tryParse("${effectsId}"));
 
-    private static final List<SkyLayer> LAYERS = List.of(
+    private static final List<SkyLayer.Entry> LAYERS = List.of(
 ${layers.map(layer => "            " + layer).join(",\n")}
     );
 
@@ -78,8 +78,8 @@ ${layers.map(layer => "            " + layer).join(",\n")}
 
 ${hasAurora ? `    @SubscribeEvent
     public static void registerShaders(RegisterShadersEvent event) throws IOException {
-        for (SkyLayer layer : LAYERS) {
-            if (layer instanceof AuroraLayer aurora) aurora.registerShader(event);
+        for (SkyLayer.Entry entry : LAYERS) {
+            if (entry.layer() instanceof AuroraLayer aurora) aurora.registerShader(event);
         }
     }
 
@@ -106,9 +106,19 @@ ${hasAurora ? `    @SubscribeEvent
             int dayTick = Math.floorMod(dimension.fixedTime().orElse(worldDayTime), ${SkyDaylight.ticksPerDay});
             SkyLayer.FrameTime time = new SkyLayer.FrameTime(
                     (ticks + (double) partialTick) / ${SkyDaylight.ticksPerSecond}.0, dayTick, dimension.timeOfDay(worldDayTime));
+            Matrix4f rotatingView = new Matrix4f();
+            double nightOpacity = time.nightOpacity();
             BufferBuilder buffer = Tesselator.getInstance().getBuilder();
-            for (SkyLayer layer : LAYERS) {
-                layer.render(buffer, view, time);
+            for (SkyLayer.Entry entry : LAYERS) {
+                float opacity = entry.period().opacity(nightOpacity);
+                if (opacity <= 0) continue;
+                Matrix4f layerView = view;
+                if (entry.followSky()) {
+                    // Vanilla's sky rotation about world +Z, relative to this layer's reference angle.
+                    float rotation = (float) ((time.skyAngle() - (double) entry.referenceAngle()) * SkyMesh.TAU);
+                    layerView = rotatingView.set(view).rotateZ(rotation);
+                }
+                entry.layer().render(buffer, layerView, time, opacity);
             }
         } finally {
             RenderSystem.defaultBlendFunc();
@@ -126,15 +136,39 @@ ${hasAurora ? `    @SubscribeEvent
   }
 
   function layerInterface(packageName) {
+    const { fadeInStart, fadeInEnd, fadeOutStart, fadeOutEnd } = SkyDaylight.nightFade;
     return `package ${packageName};
 
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import org.joml.Matrix4f;
 
 interface SkyLayer {
-    record FrameTime(double animationSeconds, int dayTick, float skyAngle) {}
+    record Entry(SkyLayer layer, boolean followSky, DisplayPeriod period, float referenceAngle) {}
 
-    void render(BufferBuilder buffer, Matrix4f view, FrameTime time);
+    enum DisplayPeriod {
+        ${Object.keys(SkyDaylight.displayPeriods).map(period => period.toUpperCase()).join(", ")};
+
+        float opacity(double nightOpacity) {
+            return switch (this) {
+                case ALL -> 1;
+                case DAY -> (float) (1 - nightOpacity);
+                case NIGHT -> (float) nightOpacity;
+            };
+        }
+    }
+
+    record FrameTime(double animationSeconds, int dayTick, float skyAngle) {
+        double nightOpacity() {
+            return smoothstep(${fadeInStart}, ${fadeInEnd}, dayTick) - smoothstep(${fadeOutStart}, ${fadeOutEnd}, dayTick);
+        }
+
+        private static double smoothstep(int start, int end, int tick) {
+            double t = Math.max(0, Math.min(1, (double) (tick - start) / (end - start)));
+            return t * t * (3 - 2 * t);
+        }
+    }
+
+    void render(BufferBuilder buffer, Matrix4f view, FrameTime time, float opacity);
 }
 `;
   }
@@ -149,7 +183,8 @@ interface SkyLayer {
         blend: { func: "add", srcrgb: "one", dstrgb: "one", srcalpha: "zero", dstalpha: "one" },
         vertex: shaderName, fragment: shaderName, attributes: ["Position"], samplers: [],
         uniforms: ["ModelViewMat", "ProjMat", "AuroraView"].map(matrixUniform)
-          .concat({ name: "AuroraTime", type: "float", count: 1, values: [0] })
+          .concat({ name: "AuroraTime", type: "float", count: 1, values: [0] },
+            { name: "LayerOpacity", type: "float", count: 1, values: [1] })
       }),
       vsh: `#version 150
 in vec3 Position;
@@ -163,10 +198,11 @@ void main() {
 `,
       fsh: `#version 150
 in vec3 vDirection;
+uniform float LayerOpacity;
 out vec4 fragColor;
 ${SkyAurora.fragment(values)}
 void main() {
-    fragColor = vec4(aurora(vDirection), 0.0);
+    fragColor = vec4(aurora(vDirection) * LayerOpacity, 0.0);
 }
 `
     };
@@ -188,7 +224,7 @@ void main() {
 
 场景类中的 LAYERS 列表按编辑器中的顺序创建图层。极光实例的着色器位于 \`src/main/resources/assets/${modId}/shaders/core/sky_workshop/\`，以对象 ID 命名。${hasPlanet ? "行星实例使用 textures/sky_workshop/ 下以对象 ID 命名的 PNG 贴图。" : ""}
 
-天空罩使用编辑器设置的天顶、地平线和天底颜色。图层收到的昼夜时间来自当前维度，设置了 \`fixed_time\` 的维度使用该固定时刻。
+天空罩使用编辑器设置的天顶、地平线和天底颜色。极光、星空和行星沿用各自的旋转开关、距日出时间和显示时段。图层收到的昼夜时间来自当前维度，设置了 \`fixed_time\` 的维度使用该固定时刻。
 
 接入已有模组时，合并各效果、场景类和 assets 下的资源，并让导出时的 Mod ID 与实际模组一致。将目标维度类型 JSON 的 effects 字段设为 \`${effectsId}\`。
 `,
@@ -307,26 +343,30 @@ public final class SkyWorkshopMod {}
       })
     };
     const instances = [];
+    const addLayer = (source, { followSky = false, displayPeriod = "all", sunriseOffset } = {}) => {
+      const reference = SkyDaylight.referenceAngle(sunriseOffset);
+      instances.push(`new SkyLayer.Entry(${source}, ${followSky}, SkyLayer.DisplayPeriod.${(displayPeriod ?? "all").toUpperCase()}, ${reference}F)`);
+    };
     if (hasAurora) files[java + "AuroraLayer.java"] = ForgeSkyLayers.aurora(packageName);
     if (hasPlanet) files[java + "PlanetLayer.java"] = ForgeSkyLayers.planet(packageName);
     for (const { id, type, properties } of layers) {
       if (type === "sky") {
         files[java + "SkyGradientLayer.java"] = ForgeSkyLayers.gradient(packageName, properties);
-        instances.push("new SkyGradientLayer()");
+        addLayer("new SkyGradientLayer()");
       } else if (type === "stars") {
         files[java + "StarfieldLayer.java"] = ForgeSkyLayers.stars(packageName, properties);
-        instances.push("new StarfieldLayer()");
+        addLayer("new StarfieldLayer()", properties);
       } else if (SkyAurora.isType(type)) {
         const path = effectsFolder + id;
         const shader = modId + ":" + path;
-        instances.push(`new AuroraLayer("${shader}", ${properties.aurora && properties.opacity > 0}, ${properties.speed})`);
+        addLayer(`new AuroraLayer("${shader}", ${properties.aurora && properties.opacity > 0}, ${properties.speed})`, properties);
         for (const [extension, source] of Object.entries(auroraShaders(properties, shader))) {
           files[assets + "shaders/core/" + path + "." + extension] = source;
         }
       } else if (type === "planet" && properties.planet && properties.planetTexture) {
         const texture = "textures/" + effectsFolder + id + ".png";
         files[assets + texture] = SkyPlanet.pngBytes(properties.planetTexture);
-        instances.push(`new PlanetLayer("${modId}:${texture}", ${ForgeSkyLayers.region(properties.planetRange)}, ${properties.planetTextureScale ?? 1})`);
+        addLayer(`new PlanetLayer("${modId}:${texture}", ${ForgeSkyLayers.region(properties.planetRange)}, ${properties.planetTextureScale ?? 1})`, properties);
       }
     }
     const source = scene(packageName, className, modId, effectsId, instances, hasAurora, hasPlanet);

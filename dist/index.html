@@ -31,6 +31,11 @@
     <section class="workbar" aria-labelledby="title">
       <h1 id="title">天空渲染编辑器</h1>
       <div class="actions">
+        <select id="preview-mode" class="button subtle" aria-label="预览模式">
+          <option value="">标准预览</option>
+          <option value="#preview-lite">轻量预览</option>
+          <option value="#preview-off">关闭预览</option>
+        </select>
         <button id="reset-layout" class="button subtle" type="button"><span data-icon="layout"></span>重置布局</button>
         <button id="reset" class="button subtle" type="button"><span data-icon="reset"></span>恢复默认</button>
         <button id="open-export" class="button primary" type="button"><span data-icon="code"></span>导出 Forge 工程</button>

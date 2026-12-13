@@ -195,6 +195,8 @@ svg { width: 16px; height: 16px; display: block; }
 .control-section summary { cursor: pointer; padding: 9px 10px; font-size: 14px; font-weight: 650; color: #d5dedc; }
 .control-section summary::marker { color: #9edebc; }
 .section-fields { padding: 3px 10px 10px; }
+.rotation-setting { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; }
+.rotation-setting .switch { flex: none; }
 .colors { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin-bottom: 1px; }
 .color-label { display: grid; gap: 6px; font-size: 13px; color: #c7d0cf; }
 .color-box { display: flex; align-items: center; gap: 7px; border: 1px solid #373e3f; border-radius: 6px; background: #222628; padding: 5px 7px; height: 33px; font: 12px var(--code); }
