@@ -196,60 +196,70 @@
   let pathIndex = 0;
   const builtInSky = SkyVanillaAssets.builtIn();
   let skyReference = builtInSky;
-  let vanillaAssetRequest = 0;
+  let vanillaAssetLoading = false;
   let vanillaAssetStatus = "";
 
-  async function loadVanillaAssets(readTextures, save = false) {
-    const request = ++vanillaAssetRequest;
-    const setStatus = message => {
-      vanillaAssetStatus = message;
-      sliderUpdates.get("skyReference")?.();
-    };
-    setStatus("正在读取原版天空材质…");
+  async function loadVanillaAssets(readTextures, {
+    pending = "正在读取原版天空材质…",
+    failed = "读取失败。请选择包含日月和云层材质的 Minecraft 1.20.1 客户端 JAR 或 ZIP。",
+    save = true
+  } = {}) {
+    vanillaAssetLoading = true;
+    vanillaAssetStatus = pending;
+    sliderUpdates.get("skyReference")?.();
     try {
       const textures = await readTextures();
-      const assets = await SkyVanillaAssets.decode(textures);
-      if (request !== vanillaAssetRequest) return;
-      skyReference = assets;
+      skyReference = await SkyVanillaAssets.decode(textures);
       redraw = true;
-      setStatus("");
+      vanillaAssetStatus = "";
       if (save) {
         try {
           localStorage.setItem(vanillaAssetKey, JSON.stringify(textures));
         } catch {
-          setStatus("材质已载入。浏览器未能保存，刷新后需重新选择。");
+          vanillaAssetStatus = "材质已载入。浏览器未能保存，刷新后需重新载入。";
         }
       }
     } catch {
-      if (request !== vanillaAssetRequest) return;
-      setStatus("读取失败。请选择包含三张天空材质的 Minecraft 1.20.1 客户端 JAR 或 ZIP。");
+      vanillaAssetStatus = failed;
+    } finally {
+      vanillaAssetLoading = false;
+      sliderUpdates.get("skyReference")?.();
     }
   }
 
   function vanillaAssetControl() {
     const wrapper = element("div", "controls");
-    const label = element("label", "number-field", "载入原版天空材质");
+    const actions = element("div", "actions");
+    const download = element("button", "button primary", "下载原版材质");
+    const local = element("button", "button subtle", "从文件导入");
+    const reset = element("button", "button subtle", "使用内置材质");
     const input = element("input");
     input.type = "file";
     input.accept = ".jar,.zip";
+    input.hidden = true;
+    for (const button of [download, local, reset]) button.type = "button";
+    const help = element("span", "help", "从 Mojang 下载 Minecraft 1.20.1 客户端（约 22 MB），之后可离线预览。");
     const status = element("span", "help");
     status.setAttribute("role", "status");
-    const reset = element("button", "button subtle", "使用内置材质");
-    reset.type = "button";
     const refresh = () => {
       const usingBuiltIn = skyReference === builtInSky;
       status.textContent = vanillaAssetStatus || (usingBuiltIn ? "正在使用内置参考材质。" : "正在使用已载入的 Minecraft 原版材质。");
       reset.hidden = usingBuiltIn;
+      for (const button of [download, local, reset]) button.disabled = vanillaAssetLoading;
     };
     sliderUpdates.set("skyReference", refresh);
     refresh();
+    download.addEventListener("click", () => void loadVanillaAssets(SkyVanillaAssets.downloadOfficialTextures, {
+      pending: "正在从 Mojang 下载 Minecraft 1.20.1 并读取天空材质…",
+      failed: "下载原版材质失败。请检查网络后重试，或从本地文件导入。"
+    }));
+    local.addEventListener("click", () => input.click());
     input.addEventListener("change", () => {
       const file = input.files[0];
-      if (file) void loadVanillaAssets(() => SkyVanillaAssets.importArchive(file), true);
+      if (file) void loadVanillaAssets(() => SkyVanillaAssets.importArchive(file));
       input.value = "";
     });
     reset.addEventListener("click", () => {
-      vanillaAssetRequest++;
       skyReference = builtInSky;
       vanillaAssetStatus = "";
       try {
@@ -260,8 +270,8 @@
       redraw = true;
       refresh();
     });
-    label.append(input, status);
-    wrapper.append(label, reset);
+    actions.append(download, local, reset);
+    wrapper.append(actions, help, status, input);
     return wrapper;
   }
 
@@ -1880,6 +1890,9 @@
   attachRenderer(canvas);
   attachRenderer(playerCanvas);
   const cachedVanillaTextures = readStorage(vanillaAssetKey);
-  if (cachedVanillaTextures) void loadVanillaAssets(() => cachedVanillaTextures);
+  if (cachedVanillaTextures) void loadVanillaAssets(() => cachedVanillaTextures, {
+    failed: "上次保存的材质无法读取，请重新下载或从文件导入。",
+    save: false
+  });
   requestAnimationFrame(animate);
 })();

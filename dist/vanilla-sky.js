@@ -9,6 +9,8 @@
   };
   const maxEntryBytes = 64 * 1024;
   const pngPrefix = "data:image/png;base64,";
+  const officialClientUrl = "https://piston-data.mojang.com/v1/objects/0c3ec587af28e5a785c0b4a7b8a30f9a8f78f838/client.jar";
+  const officialClientSize = 23_028_853;
 
   function paint(width, height, sample) {
     const canvas = document.createElement("canvas");
@@ -80,6 +82,19 @@
     ]));
   }
 
+  async function downloadOfficialTextures() {
+    const response = await fetch(officialClientUrl, {
+      cache: "no-store",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      signal: AbortSignal.timeout(120_000)
+    });
+    if (!response.ok) throw new Error("Minecraft client download failed");
+    const archive = await response.blob();
+    if (archive.size !== officialClientSize) throw new Error("Incomplete Minecraft client download");
+    return importArchive(archive);
+  }
+
   async function decodeImage(source, width, height) {
     if (typeof source !== "string" || source.length > pngPrefix.length + Math.ceil(maxEntryBytes / 3) * 4
       || !source.startsWith(pngPrefix)) throw new Error("Invalid sky texture");
@@ -107,5 +122,5 @@
     return { sun, moon, cloudPixels: context.getImageData(0, 0, canvas.width, canvas.height).data };
   }
 
-  globalThis.SkyVanillaAssets = Object.freeze({ builtIn, importArchive, decode });
+  globalThis.SkyVanillaAssets = Object.freeze({ builtIn, importArchive, downloadOfficialTextures, decode });
 })();
