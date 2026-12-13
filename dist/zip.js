@@ -69,5 +69,75 @@
     return new Blob([...local, ...central, end.buffer], { type: "application/zip" });
   }
 
-  globalThis.SkyZip = Object.freeze({ create });
+  async function readEntry(archive, entry) {
+    const { offset, method, compressedSize, size, crc, directoryOffset } = entry;
+    const header = new DataView(await archive.slice(offset, offset + 30).arrayBuffer());
+    if (header.byteLength !== 30 || header.getUint32(0, true) !== 0x04034b50) throw new Error("Invalid ZIP entry");
+    const start = offset + 30 + header.getUint16(26, true) + header.getUint16(28, true);
+    if (start + compressedSize > directoryOffset) throw new Error("Truncated ZIP entry");
+    const contents = archive.slice(start, start + compressedSize);
+    const data = new Uint8Array(size);
+    if (method === 0 && size === compressedSize) {
+      data.set(new Uint8Array(await contents.arrayBuffer()));
+    } else if (method === 8) {
+      const reader = contents.stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
+      let written = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (written + value.length > size) {
+          await reader.cancel();
+          throw new Error("ZIP entry exceeds its declared size");
+        }
+        data.set(value, written);
+        written += value.length;
+      }
+      if (written !== size) throw new Error("Truncated ZIP entry");
+    } else {
+      throw new Error("Unsupported ZIP compression");
+    }
+    if (crc32(data) !== crc) throw new Error("Invalid ZIP checksum");
+    return data;
+  }
+
+  async function read(archive, names, maxEntryBytes) {
+    const tailStart = Math.max(0, archive.size - 65_557);
+    const tail = new DataView(await archive.slice(tailStart).arrayBuffer());
+    let end = tail.byteLength - 22;
+    while (end >= 0 && (tail.getUint32(end, true) !== 0x06054b50
+      || end + 22 + tail.getUint16(end + 20, true) !== tail.byteLength)) end--;
+    if (end < 0 || tail.getUint16(end + 4, true) !== 0 || tail.getUint16(end + 6, true) !== 0) {
+      throw new Error("Invalid ZIP directory");
+    }
+    const directorySize = tail.getUint32(end + 12, true);
+    const directoryOffset = tail.getUint32(end + 16, true);
+    if (directorySize > 16 * 1024 * 1024 || directoryOffset + directorySize > tailStart + end) {
+      throw new Error("Unsupported ZIP directory");
+    }
+    const directory = await archive.slice(directoryOffset, directoryOffset + directorySize).arrayBuffer();
+    const entries = new DataView(directory);
+    const decoder = new TextDecoder();
+    const selected = new Map();
+    for (let at = 0; at < directorySize;) {
+      if (at + 46 > directorySize || entries.getUint32(at, true) !== 0x02014b50) throw new Error("Invalid ZIP record");
+      const nameLength = entries.getUint16(at + 28, true);
+      const nameEnd = at + 46 + nameLength;
+      const next = nameEnd + entries.getUint16(at + 30, true) + entries.getUint16(at + 32, true);
+      if (next > directorySize) throw new Error("Truncated ZIP record");
+      const name = decoder.decode(new Uint8Array(directory, at + 46, nameLength));
+      if (names.has(name)) {
+        const size = entries.getUint32(at + 24, true);
+        const compressedSize = entries.getUint32(at + 20, true);
+        if (selected.has(name) || size > maxEntryBytes || compressedSize > maxEntryBytes
+          || (entries.getUint16(at + 8, true) & 1)) throw new Error("Invalid ZIP resource");
+        selected.set(name, { directoryOffset, size, compressedSize, method: entries.getUint16(at + 10, true),
+          crc: entries.getUint32(at + 16, true), offset: entries.getUint32(at + 42, true) });
+      }
+      at = next;
+    }
+    if (selected.size !== names.size) throw new Error("Missing ZIP resources");
+    return new Map(await Promise.all([...selected].map(async ([name, entry]) => [name, await readEntry(archive, entry)])));
+  }
+
+  globalThis.SkyZip = Object.freeze({ create, read });
 })();

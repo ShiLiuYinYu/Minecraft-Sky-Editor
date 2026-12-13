@@ -41,6 +41,7 @@
   document.querySelectorAll("[data-icon]").forEach(element => updateIcon(element, element.dataset.icon));
 
   const storageKey = "minecraft-sky-workshop/v2";
+  const vanillaAssetKey = storageKey + "/vanilla-preview-textures";
   // The original texture slot belongs to the migrated planet-1 instance.
   const textureKey = id => storageKey + "/planet-texture" + (id === "planet-1" ? "" : "/" + id);
   const storageStatus = $("footer > span:first-child");
@@ -71,10 +72,13 @@
   let workspaceLayout = stored?.layout;
   let exportIdentity = Object.fromEntries(Object.entries(SkyExport.identity).map(([key, initial]) =>
     [key, typeof stored?.identity?.[key] === "string" ? stored.identity[key] : initial]));
+  const exportReplacements = SkyExport.normalizeReplacements(stored?.replacements);
   function persist() {
     try {
       const embedded = new Set(layers.filter(node => embeddedTextures.has(node.id)).map(node => node.properties));
-      localStorage.setItem(storageKey, JSON.stringify({ scene, layout: workspaceLayout, identity: exportIdentity },
+      localStorage.setItem(storageKey, JSON.stringify({
+        scene, layout: workspaceLayout, identity: exportIdentity, replacements: exportReplacements
+      },
         function (key, value) { return key === "planetTexture" && !embedded.has(this) ? undefined : value; }));
       return true;
     } catch {
@@ -168,6 +172,8 @@
     delete properties.followSky;
     delete properties.displayPeriod;
     delete properties.sunriseOffset;
+    delete properties.vanillaClouds;
+    delete properties.vanillaCelestials;
     return properties;
   }
   const presetSignatures = Object.fromEntries(["aurora", "sine-aurora"].map(type => [type,
@@ -188,6 +194,76 @@
   const sliderUpdates = new Map();
   let selectedObject = null;
   let pathIndex = 0;
+  const builtInSky = SkyVanillaAssets.builtIn();
+  let skyReference = builtInSky;
+  let vanillaAssetRequest = 0;
+  let vanillaAssetStatus = "";
+
+  async function loadVanillaAssets(readTextures, save = false) {
+    const request = ++vanillaAssetRequest;
+    const setStatus = message => {
+      vanillaAssetStatus = message;
+      sliderUpdates.get("skyReference")?.();
+    };
+    setStatus("正在读取原版天空材质…");
+    try {
+      const textures = await readTextures();
+      const assets = await SkyVanillaAssets.decode(textures);
+      if (request !== vanillaAssetRequest) return;
+      skyReference = assets;
+      redraw = true;
+      setStatus("");
+      if (save) {
+        try {
+          localStorage.setItem(vanillaAssetKey, JSON.stringify(textures));
+        } catch {
+          setStatus("材质已载入。浏览器未能保存，刷新后需重新选择。");
+        }
+      }
+    } catch {
+      if (request !== vanillaAssetRequest) return;
+      setStatus("读取失败。请选择包含三张天空材质的 Minecraft 1.20.1 客户端 JAR 或 ZIP。");
+    }
+  }
+
+  function vanillaAssetControl() {
+    const wrapper = element("div", "controls");
+    const label = element("label", "number-field", "载入原版天空材质");
+    const input = element("input");
+    input.type = "file";
+    input.accept = ".jar,.zip";
+    const status = element("span", "help");
+    status.setAttribute("role", "status");
+    const reset = element("button", "button subtle", "使用内置材质");
+    reset.type = "button";
+    const refresh = () => {
+      const usingBuiltIn = skyReference === builtInSky;
+      status.textContent = vanillaAssetStatus || (usingBuiltIn ? "正在使用内置参考材质。" : "正在使用已载入的 Minecraft 原版材质。");
+      reset.hidden = usingBuiltIn;
+    };
+    sliderUpdates.set("skyReference", refresh);
+    refresh();
+    input.addEventListener("change", () => {
+      const file = input.files[0];
+      if (file) void loadVanillaAssets(() => SkyVanillaAssets.importArchive(file), true);
+      input.value = "";
+    });
+    reset.addEventListener("click", () => {
+      vanillaAssetRequest++;
+      skyReference = builtInSky;
+      vanillaAssetStatus = "";
+      try {
+        localStorage.removeItem(vanillaAssetKey);
+      } catch {
+        vanillaAssetStatus = "正在使用内置材质。浏览器未能清除上次载入的设置。";
+      }
+      redraw = true;
+      refresh();
+    });
+    label.append(input, status);
+    wrapper.append(label, reset);
+    return wrapper;
+  }
 
   function updateSettings() {
     const saved = persist();
@@ -632,7 +708,7 @@
     section.open = true;
     section.append(element("summary", "", "昼夜与旋转"), controls);
 
-    const rotation = element("div", "rotation-setting", "随原版天空旋转");
+    const rotation = element("div", "switch-setting", "随原版天空旋转");
     const toggle = element("button", "switch");
     toggle.type = "button";
     toggle.setAttribute("role", "switch");
@@ -717,6 +793,23 @@
 
     const controls = element("div", "controls");
     if (type !== "sky") controls.append(daylightControls(node));
+    if (type === "sky") {
+      for (const [key, label] of [["vanillaClouds", "预览云层"], ["vanillaCelestials", "预览太阳与月亮"]]) {
+        const row = element("div", "switch-setting", label);
+        const toggle = element("button", "switch");
+        toggle.type = "button";
+        toggle.setAttribute("role", "switch");
+        toggle.setAttribute("aria-label", label);
+        toggle.setAttribute("aria-checked", node.properties[key]);
+        toggle.addEventListener("click", () => {
+          change(key, !node.properties[key]);
+          toggle.setAttribute("aria-checked", node.properties[key]);
+        });
+        row.append(toggle);
+        controls.append(row);
+      }
+      controls.append(vanillaAssetControl());
+    }
     if (SkyAurora.isType(type)) {
       const path = type === "sine-aurora";
       if (path) controls.append(pathControls(node));
@@ -1257,9 +1350,9 @@
     }
     const visiblePreviews = [...previews.values()].filter(preview => preview.visible && preview.renderer);
     const hasPreview = visiblePreviews.length > 0;
-    const animated = hasPreview && !paused && layers.some(({ previewVisible, properties }) => previewVisible &&
-      ((properties.aurora && properties.opacity > 0 && properties.speed > 0)
-      || (properties.stars && properties.count > 0 && properties.brightness > 0 && properties.twinkle > 0)));
+    const animated = hasPreview && !paused && layers.some(({ previewVisible, properties }) => properties.vanillaClouds ||
+      (previewVisible && ((properties.aurora && properties.opacity > 0 && properties.speed > 0)
+      || (properties.stars && properties.count > 0 && properties.brightness > 0 && properties.twinkle > 0))));
     if (animated && previousFrame !== undefined) {
       seconds += Math.min((now - previousFrame) / 1000, 0.1);
       redraw = true;
@@ -1268,7 +1361,7 @@
     if (redraw && hasPreview && now - lastPreviewDraw >= previewFrameInterval - 1 &&
         visiblePreviews.every(preview => usePreview(preview, "ready"))) {
       const options = {
-        playerView, showTerrain, showSkybox, showBounds, planetImages,
+        playerView, showTerrain, showSkybox, showBounds, planetImages, skyReference,
         editPath: sceneTools.tool === "path" ? selectedObject.id : null,
         selection: selectedObject ? [...SkySceneDocument.objects(selectedObject)] : [],
         playerAspect: Math.max(1, playerCanvas.clientWidth) / Math.max(1, playerCanvas.clientHeight)
@@ -1650,6 +1743,9 @@
     packageName: $("#package-name"), className: $("#class-name"),
     modId: $("#mod-id"), effectsPath: $("#effects-path")
   };
+  const replacementFields = {
+    replaceSun: $("#replace-sun"), replaceMoon: $("#replace-moon"), replaceClouds: $("#replace-clouds")
+  };
   const status = $("#export-status");
   const filePicker = $("#project-files");
   const preview = $("#file-preview");
@@ -1688,7 +1784,7 @@
     error.hidden = !messages.length;
     error.textContent = messages.join(" ");
     filePicker.disabled = saveProject.disabled = Boolean(messages.length);
-    project = messages.length ? null : SkyExport.generate(layers, config);
+    project = messages.length ? null : SkyExport.generate(layers, { ...config, ...exportReplacements });
     const previous = filePicker.value;
     const paths = Object.keys(project?.files ?? {});
     filePicker.replaceChildren(...paths.map(path => {
@@ -1699,14 +1795,19 @@
     if (paths.includes(previous)) filePicker.value = previous;
     previewFile();
     $("#effects-json").textContent = project ? '"effects": "' + project.effectsId + '"' : "";
-    if (project) {
-      exportIdentity = config;
-      persist();
-    }
+    if (project) exportIdentity = config;
+    persist();
   }
   Object.entries(fields).forEach(([key, input]) => {
     input.value = exportIdentity[key];
     input.addEventListener("input", updateExport);
+  });
+  Object.entries(replacementFields).forEach(([key, input]) => {
+    input.checked = exportReplacements[key];
+    input.addEventListener("change", () => {
+      exportReplacements[key] = input.checked;
+      updateExport();
+    });
   });
   $("#export-fields").addEventListener("submit", event => event.preventDefault());
   filePicker.addEventListener("change", previewFile);
@@ -1778,5 +1879,7 @@
   persist();
   attachRenderer(canvas);
   attachRenderer(playerCanvas);
+  const cachedVanillaTextures = readStorage(vanillaAssetKey);
+  if (cachedVanillaTextures) void loadVanillaAssets(() => cachedVanillaTextures);
   requestAnimationFrame(animate);
 })();

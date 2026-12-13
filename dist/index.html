@@ -18,6 +18,7 @@
   <script defer src="forge-layers.js"></script>
   <script defer src="export.js"></script>
   <script defer src="zip.js"></script>
+  <script defer src="vanilla-sky.js"></script>
   <script defer src="editor.js"></script>
 </head>
 <body>
@@ -172,6 +173,13 @@
         <label>Mod ID<input id="mod-id" spellcheck="false" required></label>
         <label>效果路径<input id="effects-path" spellcheck="false" required></label>
       </form>
+      <fieldset class="export-replacements">
+        <legend>原版天空替换</legend>
+        <label><input type="checkbox" id="replace-sun">替换太阳</label>
+        <label><input type="checkbox" id="replace-moon">替换月亮</label>
+        <label><input type="checkbox" id="replace-clouds">替换云层</label>
+        <p class="help">勾选后，导出维度会跳过对应的原版渲染。</p>
+      </fieldset>
       <p id="export-error" class="export-error" role="status" hidden></p>
       <div class="code-header"><select id="project-files" aria-label="选择要预览的工程文件"></select><button class="button subtle" type="button" id="copy-markdown">复制 Markdown 代码块</button></div>
       <pre id="file-preview" tabindex="0" aria-label="工程文件内容"><code id="file-content"></code><img id="texture-preview" alt="行星贴图" hidden></pre>
