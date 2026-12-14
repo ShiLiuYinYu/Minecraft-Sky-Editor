@@ -3,7 +3,11 @@
 
   const MAX_STOPS = 6;
   const curtainBottom = -0.88;
-  const curtainTop = 2.03;
+  const curtainRise = 1.18;
+  const curtainTop = 0.85 + curtainRise;
+  // Fractions of the emitting column. The two edge regions must not overlap.
+  const lowerRadius = 0.30;
+  const upperRadius = 0.70;
   const layerBase = 0.26;
   const layerRise = 0.20;
   const layerFall = 0.13;
@@ -22,6 +26,8 @@
     [32, 10, 0.86, 0.12]
   ];
   const planeSamples = 18;
+  const maxPlaneSteps = 64;
+  const planeStepScale = 6;
   const planePaths = new WeakMap();
   const parameters = {
     Orientation: "vec4", PatternScale: "vec2", OverheadNorth: "vec2",
@@ -70,10 +76,10 @@
     return planeWaveHeight(settings) * wave;
   }
 
-  function planeInterval(settings, eye, ray) {
+  function planeInterval(settings, eye, ray, minRise, maxRise) {
     const amplitude = planeWaveHeight(settings);
-    const bottom = settings.auroraBaseHeight - amplitude;
-    const top = settings.auroraBaseHeight + planeHeight(settings) + amplitude;
+    const bottom = settings.auroraBaseHeight - amplitude + minRise;
+    const top = settings.auroraBaseHeight + amplitude + maxRise;
     let near = 0;
     let far = Infinity;
     if (Math.abs(ray[1]) > 1e-7) {
@@ -96,17 +102,25 @@
   }
 
   function planeContains(settings, areas, eye, ray, seconds) {
-    const interval = planeInterval(settings, eye, ray);
+    const signed = settings.noiseType === "signed";
+    const height = planeHeight(settings);
+    const minRise = signed ? -lowerRadius * settings.lowerSoftness * height : 0;
+    const maxRise = height * (1 + (signed ? upperRadius * settings.upperSoftness : 0));
+    const interval = planeInterval(settings, eye, ray, minRise, maxRise);
     if (!interval) return false;
     const [near, far] = interval;
     const radius = settings.auroraPlaneRadius;
-    const height = planeHeight(settings);
-    for (let i = 0; i <= planeSamples; i++) {
-      const t = near + (far - near) * i / planeSamples;
+    const depth = height + 2 * planeWaveHeight(settings);
+    const scale = defaultSweep / 2 * SkyRange.DEG * settings.horizontalStretch;
+    const rate = Math.max(Math.hypot(ray[0], ray[2]) / (planeStepScale * scale),
+      Math.abs(ray[1]) * planeSamples / depth);
+    const samples = signed ? SkyRange.clamp(Math.ceil((far - near) * rate), planeSamples, maxPlaneSteps) : planeSamples;
+    for (let i = 0; i <= samples; i++) {
+      const t = near + (far - near) * i / samples;
       const x = eye[0] + t * ray[0];
       const z = eye[2] + t * ray[2];
       const rise = eye[1] + t * ray[1] - settings.auroraBaseHeight - planeBaseOffset(settings, x / radius, z / radius, seconds);
-      if (rise < 0 || rise > height) continue;
+      if (rise < minRise || rise > maxRise) continue;
       const direction = planeDirection(x, z, radius);
       if (areas.some(area => SkyRange.contains(area, direction))) return true;
     }
@@ -201,10 +215,11 @@
 
   function planeCurtainSource() {
     return `
-bool planeInterval(vec3 eye, vec3 ray, out vec2 interval) {
+bool planeInterval(vec3 eye, vec3 ray, vec2 blur, out vec2 interval) {
     interval = vec2(0.0, 1e12);
     float amplitude = planeWaveHeight();
     vec2 limits = Plane.x + vec2(-amplitude, Plane.z + amplitude);
+    limits += Plane.z * vec2(-blur.x, blur.y);
     if (abs(ray.y) > 1e-7) {
         vec2 heights = (limits - eye.y) / ray.y;
         interval = vec2(max(0.0, min(heights.x, heights.y)), max(heights.x, heights.y));
@@ -222,7 +237,12 @@ bool planeInterval(vec3 eye, vec3 ray, out vec2 interval) {
     return interval.y > interval.x;
 }
 
-float planeDensity(vec2 point, float rise) {
+vec2 planeField(vec2 q, float rise, vec2 seed, float flow) {
+    float wave = Texture.x * sin(q.x * 1.6 + q.y * 0.9 + seed.x + flow * 3.6);
+    return vec2(q.x * CurtainDensity, q.y + wave * 0.52 + rise * wave * 0.12);
+}
+
+vec3 planeDensity(vec2 point, vec2 halfStep, vec2 heights, vec2 blur) {
     float radius = length(point);
     float zenithAngle = radius / Plane.y * (TAU * 0.5);
     vec2 horizontal = radius > 1e-6 ? point * (sin(zenithAngle) / radius) : vec2(0.0);
@@ -232,7 +252,7 @@ float planeDensity(vec2 point, float rise) {
     float distanceFromAxis = atan(radialLength, dot(direction, RangeAxis));
     float inner = distanceFromAxis - Orientation.z;
     float outer = Orientation.w - distanceFromAxis;
-    if (min(inner, outer) < 0.0) return 0.0;
+    if (min(inner, outer) < 0.0) return vec3(0.0);
     float radialWidth = min(0.20, (Orientation.w - Orientation.z) * 0.30);
     float innerWidth = min(radialWidth, 2.0 * Orientation.z);
     float outerWidth = min(radialWidth, TAU - 2.0 * Orientation.w);
@@ -240,7 +260,7 @@ float planeDensity(vec2 point, float rise) {
                      outerWidth > 0.0 ? smoothstep(0.0, outerWidth, outer) : 1.0);
     float azimuth = radialLength > 1e-7 ? atan(radial.y, radial.x) : 0.0;
     float flow = AuroraTime * 0.074;
-    float density = 0.0;
+    vec3 density = vec3(0.0);
     int groups = int(Layers.x);
     int layerCount = int(Layers.y);
     bool closed = Orientation.y >= TAU * 0.5;
@@ -252,16 +272,25 @@ float planeDensity(vec2 point, float rise) {
         float side = closed ? 1.0 : smoothstep(0.0, min(0.20, Orientation.y * 0.30), margin);
         vec2 east = vec2(-OverheadNorth.y, OverheadNorth.x);
         vec2 north = OverheadNorth * cos(groupAngle) + east * sin(groupAngle);
-        vec2 q = vec2(dot(point, vec2(-north.y, north.x)), dot(point, north)) / (30.0 * PatternScale.x);
+        mat2 basis = mat2(-north.y, north.x, north.x, north.y) / (30.0 * PatternScale.x);
+        vec2 q = basis * point;
+        vec2 delta = basis * halfStep;
         for (int layer = 0; layer < layerCount; layer++) {
             float index = float(layer);
             vec2 seed = float(group) * vec2(4.77, 3.67) + index * vec2(3.23, 2.13);
-            float wave = Texture.x * sin(q.x * 1.6 + q.y * 0.9 + seed.x + flow * 3.6);
-            vec2 field = vec2(q.x * CurtainDensity, q.y + wave * 0.52 + rise * wave * 0.12);
-            float streak = NoiseType == 1
-                ? sin(field.y * 1.25 + index * 0.85 + Texture.x * sin(field.x * 1.5 + seed.x + flow * 4.2))
-                : foldedNoise(field + seed, flow);
-            float ridge = exp(-pow(abs(streak) / (0.11 + rise * 0.09), 1.35));
+            float rise = 0.5 * (heights.x + heights.y);
+            float ridge;
+            if (NoiseType == 1) {
+                vec2 field = planeField(q, rise, seed, flow);
+                float streak = sin(field.y * 1.25 + index * 0.85 + Texture.x * sin(field.x * 1.5 + seed.x + flow * 4.2));
+                ridge = exp(-pow(abs(streak) / (0.11 + rise * 0.09), 1.35));
+                if (Light.y > 0.0) ridge *= smoothstep(0.0, Light.y * 0.47, rise);
+                if (Light.z > 0.0) ridge *= smoothstep(0.0, Light.z * 0.75, 1.0 - rise);
+            } else {
+                vec2 ends = vec2(foldedNoise(planeField(q - delta, clamp(heights.x, 0.0, 1.0), seed, flow) + seed, flow),
+                                 foldedNoise(planeField(q + delta, clamp(heights.y, 0.0, 1.0), seed, flow) + seed, flow));
+                ridge = integratedRidge(ends, heights, blur, vec2(0.11, 0.09), rise);
+            }
             float detail = 1.0;
             if (Texture.y > 0.0) {
                 float grain = signedNoise(vec3(q * (1.0 + Texture.y * 0.56) + seed, flow * 1.6));
@@ -271,28 +300,62 @@ float planeDensity(vec2 point, float rise) {
                 float grain = signedNoise(vec3(q * Texture.z * 0.38 + seed, flow + 12.7));
                 detail *= 1.0 - Texture.w * smoothstep(0.14, 0.84, grain);
             }
-            density += ridge * detail * side * (layer == 0 ? 1.0 : 0.41 / sqrt(index));
+            density += colorAtHeight(rise) * exp(-rise * 2.3) * ridge * detail * side * (layer == 0 ? 1.0 : 0.41 / sqrt(index));
         }
     }
     return density * edge;
 }
 
+float planeRise(vec3 point) {
+    return (point.y - Plane.x - planeBaseOffset(point.xz / Plane.y)) / Plane.z;
+}
+
 vec3 aurora(vec3 direction, vec3 eye) {
     vec3 ray = normalize(direction);
     vec2 interval;
-    if (Orientation.w <= Orientation.z || !planeInterval(eye, ray, interval)) return vec3(0.0);
+    vec2 blur = NoiseType == 0 ? curtainBlur() : vec2(0.0);
+    if (Orientation.w <= Orientation.z || !planeInterval(eye, ray, blur, interval)) return vec3(0.0);
+    float span = interval.y - interval.x;
     vec3 light = vec3(0.0);
-    for (int i = 0; i < ${planeSamples}; i++) {
-        float t = mix(interval.x, interval.y, (float(i) + 0.5) / ${planeSamples}.0);
-        vec3 point = eye + t * ray;
-        float rise = (point.y - Plane.x - planeBaseOffset(point.xz / Plane.y)) / Plane.z;
-        if (rise < 0.0 || rise > 1.0) continue;
-        float lower = Light.y > 0.0 ? smoothstep(0.0, Light.y * 0.47, rise) : 1.0;
-        float upper = Light.z > 0.0 ? smoothstep(0.0, Light.z * 0.75, 1.0 - rise) : 1.0;
-        light += colorAtHeight(rise) * planeDensity(point.xz, rise) * lower * upper * exp(-rise * 2.3);
+    if (NoiseType == 1) {
+        for (int i = 0; i < ${planeSamples}; i++) {
+            float t = mix(interval.x, interval.y, (float(i) + 0.5) / ${planeSamples}.0);
+            vec3 point = eye + t * ray;
+            float rise = planeRise(point);
+            if (rise < 0.0 || rise > 1.0) continue;
+            light += planeDensity(point.xz, vec2(0.0), vec2(rise), blur);
+        }
+        light *= 3.0 / ${planeSamples}.0 * min(span / Plane.z, 3.0);
+    } else {
+        // Align shallow rays to the horizontal field, not to slices of constant height.
+        float depth = Plane.z + 2.0 * planeWaveHeight();
+        float rate = max(length(ray.xz) / (${planeStepScale}.0 * PatternScale.x), abs(ray.y) * ${planeSamples}.0 / depth);
+        float stride = max(span / ${maxPlaneSteps}.0, 1.0 / rate);
+        float first = floor(interval.x / stride);
+        float start = interval.x;
+        float rise = planeRise(eye + start * ray);
+        for (int i = 0; i <= ${maxPlaneSteps} && start < interval.y; i++) {
+            float end = min(interval.y, (first + float(i + 1)) * stride);
+            vec2 heights = vec2(rise, planeRise(eye + end * ray));
+            rise = heights.y;
+            float from = start;
+            start = end;
+            float slope = heights.y - heights.x;
+            vec2 clip = vec2(0.0, 1.0);
+            if (abs(slope) > 1e-6) {
+                vec2 hit = (vec2(-blur.x, 1.0 + blur.y) - heights.x) / slope;
+                clip = vec2(max(0.0, min(hit.x, hit.y)), min(1.0, max(hit.x, hit.y)));
+                if (clip.x >= clip.y) continue;
+            } else if (rise < -blur.x || rise > 1.0 + blur.y) continue;
+            vec2 segment = mix(vec2(from), vec2(end), clip);
+            vec2 point = eye.xz + ray.xz * (0.5 * (segment.x + segment.y));
+            float lengthAlongRay = segment.y - segment.x;
+            light += planeDensity(point, ray.xz * (0.5 * lengthAlongRay), heights.x + slope * clip, blur) * lengthAlongRay;
+        }
+        // Cap grazing rays using the unblurred slab depth to keep brightness stable.
+        light *= 3.0 * min(1.0 / Plane.z, 3.0 * max(abs(ray.y) / depth, 1.0 / span));
     }
-    float weight = 3.0 / ${planeSamples}.0 * min((interval.y - interval.x) / Plane.z, 3.0);
-    return (1.0 - exp(-light * weight)) * Light.x;
+    return (1.0 - exp(-light)) * Light.x;
 }
 `;
   }
@@ -317,7 +380,6 @@ ${declarations}
 uniform float AuroraTime;
 
 const float TAU = 6.28318530718;
-const int SAMPLE_COUNT = 18;
 
 ${plane ? `
 float planeWaveHeight() {
@@ -451,6 +513,81 @@ ${path ? "" : `
     return light;
 }
 
+${path ? "" : `
+vec2 curtainBlur() {
+    return Light.yz * vec2(${lowerRadius}, ${upperRadius});
+}
+
+// Spread each end over both sides of its original edge. The integral of
+// smoothstep maps back to the source height; its derivative preserves light.
+float softenCurtain(inout float rise, vec2 blur) {
+    bool lower = rise < blur.x;
+    float radius = lower ? blur.x : blur.y;
+    float distance = lower ? rise : 1.0 - rise;
+    if (radius <= 0.0 || distance >= radius) return 1.0;
+    float t = 0.5 + 0.5 * distance / radius;
+    float source = radius * t * t * t * (2.0 - t);
+    rise = lower ? source : 1.0 - source;
+    return smoothstep(0.0, 1.0, t);
+}
+
+// Integrate a narrow (1 + x*x)^(-3/2) ridge across a linear noise segment.
+// This form of the mean and centroid is stable even when both endpoints coincide.
+float ridgeSegment(vec2 ends, vec2 heights, vec2 blur, vec2 widths, out float rise) {
+    float mid = clamp(0.5 * (heights.x + heights.y), 0.0, 1.0);
+    float width = widths.x + mid * widths.y;
+    float spread = max(0.0, max(blur.x - mid, blur.y - (1.0 - mid)));
+    float radius = 0.40 * width + 0.20 * spread;
+    vec2 d = sqrt(ends * ends + radius * radius);
+    float product = d.x * d.y;
+    rise = mix(heights.x, heights.y, d.x / (d.x + d.y));
+    // Match the area of the original exp(-abs(x)^1.35) profile.
+    float weight = softenCurtain(rise, blur);
+    return weight * 0.92 * width * (product + radius * radius - ends.x * ends.y) / (product * (d.x + d.y));
+}
+
+// A narrow feather may fit entirely inside one noise segment. Resolve its
+// brightness before combining the segment, reusing the same noise endpoints.
+float integratedRidge(vec2 ends, vec2 heights, vec2 blur, vec2 widths, out float rise) {
+    if (heights.y < heights.x) {
+        heights = heights.yx;
+        ends = ends.yx;
+    }
+    bool lower = heights.x < blur.x;
+    float radius = lower ? blur.x : blur.y;
+    float span = heights.y - heights.x;
+    if (span <= 1e-6 || radius <= 0.0 || (!lower && heights.y <= 1.0 - radius)) {
+        return ridgeSegment(ends, heights, blur, widths, rise);
+    }
+
+    // Anchor cuts to the feather, so even a 1% transition gets the same resolution.
+    const int slices = 6;
+    float base = (lower ? 0.0 : 1.0) - radius;
+    float stepSize = 2.0 * radius / float(slices);
+    int first = max(0, int(floor((heights.x - base) / stepSize)) + 1);
+    if (base + float(first) * stepSize >= heights.y) return ridgeSegment(ends, heights, blur, widths, rise);
+
+    float total = 0.0;
+    float moment = 0.0;
+    float from = 0.0;
+    for (int i = first; i <= slices + 1; i++) {
+        float cut = base + float(i) * stepSize;
+        float to = i > slices ? 1.0 : clamp((cut - heights.x) / span, from, 1.0);
+        vec2 t = vec2(from, to);
+        vec2 h = heights.x + span * t;
+        vec2 field = mix(vec2(ends.x), vec2(ends.y), t);
+        float center;
+        float weight = (to - from) * ridgeSegment(field, h, blur, widths, center);
+        total += weight;
+        moment += weight * center;
+        if (to >= 1.0) break;
+        from = to;
+    }
+    rise = moment / max(total, 1e-8);
+    return total;
+}
+`}
+
 ${path ? `
 float crossBearing(vec2 a, vec2 b) {
     return a.x * b.y - a.y * b.x;
@@ -509,8 +646,10 @@ vec2 overheadPoint(vec2 slope, float rise, float thickness) {
     return slope * (1.0 + 0.75 * thickness * rise);
 }
 
-vec3 curtain(vec2 p, float overheadScale, vec2 seed, float jitter, bool overhead) {
-    if (!overhead && (p.y < -0.92 || p.y > ${curtainTop})) return vec3(0.0);
+vec3 curtain(vec2 p, float overheadScale, vec2 seed, bool overhead) {
+    vec2 blurRadius = curtainBlur();
+    if (!overhead && (p.y < ${curtainBottom} - ${curtainRise} * blurRadius.x ||
+                      p.y > ${curtainTop} + ${curtainRise} * blurRadius.y)) return vec3(0.0);
 
     float flow = AuroraTime * 0.074;
     float detail = 1.0;
@@ -523,29 +662,27 @@ vec3 curtain(vec2 p, float overheadScale, vec2 seed, float jitter, bool overhead
         detail *= 1.0 - Texture.w * smoothstep(0.14, 0.84, grain);
     }
 
+    // Anchor samples to the noise field so each vertical column follows the same folds.
+    const float steps = 24.0;
+    float anchor = overhead ? 0.0 : (p.y - ${curtainBottom}) / ${curtainRise};
+    float start = -blurRadius.x;
+    float end = 1.0 + blurRadius.y;
+    if (!overhead) {
+        start = max(start, (p.y - 0.85) / ${curtainRise});
+        end = min(end, anchor);
+    }
+    int first = int(floor((start - anchor) * steps));
+    int last = int(ceil((end - anchor) * steps));
     vec3 light = vec3(0.0);
-    float previousStreak = 0.0;
-    bool adjacentSample = false;
-    for (int i = 0; i < SAMPLE_COUNT; i++) {
-        // Sample densely near the bright edge and weight each sample by its interval.
-        float sampleAt = (float(i) + jitter) / float(SAMPLE_COUNT);
-        float rise = mix(sampleAt, sampleAt * sampleAt, 0.55);
-        float stepWeight = mix(1.0, 2.0 * sampleAt, 0.55);
-        float baseY = overhead ? 0.0 : p.y - 1.18 * rise;
-        float lowerWidth = Light.y * 0.47;
-        float lower = lowerWidth > 0.0 ? smoothstep(${curtainBottom}, ${curtainBottom} + lowerWidth, baseY) : step(${curtainBottom}, baseY);
-        float upper = 1.0 - smoothstep(0.35, 0.85, baseY);
-        if (overhead && lowerWidth > 0.0) lower = smoothstep(0.0, lowerWidth, rise);
-        if (lower * upper <= 0.0) {
-            adjacentSample = false;
-            continue;
-        }
-
+    float previous = 0.0;
+    for (int i = first; i <= last; i++) {
+        float altitude = anchor + float(i) / steps;
+        float baseY = overhead ? 0.0 : p.y - ${curtainRise} * altitude;
         float patternY = baseY;
         float perspective = 1.0 / max(0.76, 1.82 + baseY * 0.83);
         vec2 q = vec2(p.x * 3.55, patternY + 0.42) * perspective;
         if (overhead) {
-            q = overheadPoint(p, rise, overheadScale) * 4.0 + vec2(0.62, 0.38);
+            q = overheadPoint(p, altitude, overheadScale) * 4.0 + vec2(0.62, 0.38);
             patternY = q.y;
         }
         float warp = sin(q.x * 2.4 + patternY * 2.8 + seed.x + flow * 1.6);
@@ -553,18 +690,23 @@ vec3 curtain(vec2 p, float overheadScale, vec2 seed, float jitter, bool overhead
         vec2 noisePoint = overhead ? q * vec2(0.9, 0.74) * CurtainDensity : vec2(q.x * CurtainDensity, q.y);
         float noise = foldedNoise(noisePoint + seed, flow);
         float streak = overhead ? noise + 0.38 * sin(q.y * 1.8 * CurtainDensity + seed.x) : noise;
-        float width = 0.045 + rise * 0.062;
-        // Widen sub-sample ridges as the noise changes between samples, conserving their energy.
-        float footprint = adjacentSample ? abs(streak - previousStreak) * 0.48 : 0.0;
-        float filteredWidth = width + footprint;
-        float ridge = exp(-pow(abs(streak) / filteredWidth, 1.35)) * width / filteredWidth;
-        previousStreak = streak;
-        adjacentSample = true;
+        float a = previous;
+        previous = streak;
+        if (i == first) continue;
+
+        // Clip the first and last intervals instead of dropping entire samples at the edge.
+        float from = max(start, altitude - 1.0 / steps);
+        float to = min(end, altitude);
+        if (to <= from) continue;
+        vec2 ends = mix(vec2(a), vec2(streak), 1.0 + (vec2(from, to) - altitude) * steps);
+        float rise;
+        float ridge = integratedRidge(ends, vec2(from, to), blurRadius, vec2(0.045, 0.062), rise);
+        float upper = overhead ? 1.0 : 1.0 - smoothstep(0.35, 0.85, baseY + 0.5 * ${curtainRise} / steps);
         float fade = exp(-rise * (overhead ? 1.9 : 3.5));
-        if (Light.z > 0.0) fade *= 1.0 - smoothstep(1.0 - Light.z * 0.4, 1.0, rise);
-        light += colorAtHeight(rise) * (ridge * fade * stepWeight * lower * upper);
+        light += colorAtHeight(rise) * (ridge * fade * (to - from) * upper);
     }
-    return light * (detail * 0.59);
+    // Preserve the exposure of the original 18 samples at 0.59 each.
+    return light * (detail * 10.62);
 }
 
 vec3 aurora(vec3 direction) {
@@ -605,6 +747,7 @@ vec3 aurora(vec3 direction) {
     float lastOffset = firstOffset + min(last, 1.0) * ${layerRise.toFixed(2)} - max(0.0, last - 1.0) * ${layerFall};
     float lower = min(firstOffset, lastOffset) + ${layerScale} * ${curtainBottom};
     float upper = firstOffset + min(last, 1.0) * ${layerRise.toFixed(2)} + ${layerScale} * ${curtainTop};
+    vec2 padding = ${layerScale * curtainRise} * curtainBlur();
     // Measure curtain height from a fixed angle so the range clips the field without resizing it.
     float baseAngle = radians(${(90 - defaultAltitude).toFixed(1)});
     float height = (baseAngle - distanceFromAxis) / PatternScale.y;
@@ -617,10 +760,6 @@ vec3 aurora(vec3 direction) {
     float overheadBlend = smoothstep(0.80, 0.97, ray.y);
     float overheadScale = PatternScale.y / ${(defaultHeight * Math.PI / 180).toFixed(8)};
     vec2 raySlope = ray.xz / max(ray.y, 0.80);
-    uvec2 pixel = uvec2(gl_FragCoord.xy);
-    uint hash = (pixel.x * 0x9e3779b1u) ^ (pixel.y * 0x85ebca77u);
-    hash = (hash ^ (hash >> 16u)) * 0x7feb352du;
-    float jitter = float((hash ^ (hash >> 15u)) >> 8u) / 16777216.0;
     vec3 transmittance = vec3(1.0);
     for (int group = 0; group < groups; group++) {
         float groupAngle = float(group) * groupWidth;
@@ -664,9 +803,9 @@ vec3 aurora(vec3 direction) {
             bool localChart = chart == 2;
             vec2 coordinates = localChart ? local : vec2((offset + float(chart) * TAU) / PatternScale.x, height);
             // Each band has its own folds. Sample the adjacent band where their envelopes overlap.
-            float band = overheadChart ? 0.0 : floor((coordinates.y - lower) / bandSpacing);
+            float band = overheadChart ? 0.0 : floor((coordinates.y - lower + padding.x) / bandSpacing);
             float bandHeight = coordinates.y - band * bandSpacing;
-            int bandCount = !overheadChart && bandHeight + bandSpacing < upper ? 2 : 1;
+            int bandCount = !overheadChart && bandHeight + bandSpacing < upper + padding.y ? 2 : 1;
             for (int neighbor = 0; neighbor < bandCount; neighbor++) {
                 float bandIndex = band - float(neighbor);
                 float sampleHeight = bandHeight + float(neighbor) * bandSpacing;
@@ -678,7 +817,7 @@ vec3 aurora(vec3 direction) {
                     float strength = layer == 0 ? 1.0 : 0.41 / sqrt(index);
                     vec2 p = overheadChart ? ground * (1.0 + 0.16 * index)
                                           : vec2(coordinates.x, (sampleHeight - layerOffset) / ${layerScale});
-                    groupLight += curtain(p, overheadScale, seed, jitter, overheadChart) * (strength * weights[chart]);
+                    groupLight += curtain(p, overheadScale, seed, overheadChart) * (strength * weights[chart]);
                 }
             }
         }
