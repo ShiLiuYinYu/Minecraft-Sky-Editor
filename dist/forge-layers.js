@@ -364,6 +364,118 @@ final class PlanetLayer implements SkyLayer {
 `;
   }
 
+  function constellationInstance({ stars, links }, textureId) {
+    const members = stars.map((star, index) => {
+      if (!star) return "null";
+      const texture = star.texture ? '"' + textureId(star.texture, index) + '"' : "null";
+      const args = [point(star.center), point(star.right), point(star.down), hex(star.color), texture];
+      return "new ConstellationLayer.Star(" + args.join(", ") + ")";
+    });
+    const pairs = btoa(String.fromCharCode(...links.flat()));
+    return `new ConstellationLayer(new ConstellationLayer.Star[]{
+                ${members.join(",\n                ")}
+            }, "${pairs}")`;
+  }
+
+  function constellation(packageName) {
+    return `package ${packageName};
+
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.BufferBuilder;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import com.mojang.blaze3d.vertex.VertexFormat;
+import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.resources.ResourceLocation;
+import org.joml.Matrix4f;
+
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import ${packageName}.SkyMesh.Color;
+import ${packageName}.SkyMesh.Point;
+
+final class ConstellationLayer implements SkyLayer {
+    private static final Color LINE_COLOR = Color.rgb(0xFFFFFF);
+    private final Star[] stars;
+    private final byte[] links;
+    private final List<Star> solid = new ArrayList<>();
+    private final Map<ResourceLocation, List<Star>> materials = new LinkedHashMap<>();
+
+    ConstellationLayer(Star[] stars, String encodedLinks) {
+        this.stars = stars;
+        links = Base64.getDecoder().decode(encodedLinks);
+        for (Star star : stars) {
+            if (star == null) continue;
+            if (star.texture == null) solid.add(star);
+            else materials.computeIfAbsent(star.texture, key -> new ArrayList<>()).add(star);
+        }
+    }
+
+    @Override
+    public void render(BufferBuilder buffer, Matrix4f view, FrameTime time, float opacity) {
+        if (links.length > 0) {
+            SkyMesh.beginColor(buffer, VertexFormat.Mode.DEBUG_LINES);
+            for (byte index : links) {
+                SkyMesh.emit(buffer, view, stars[index].center, LINE_COLOR, ${SkyConstellation.lineOpacity} * opacity);
+            }
+            SkyMesh.draw(buffer);
+        }
+        if (!solid.isEmpty()) {
+            SkyMesh.beginColor(buffer, VertexFormat.Mode.QUADS);
+            for (Star star : solid) {
+                star.drawSolid(buffer, view, 1, ${SkyConstellation.haloOpacity} * opacity);
+                star.drawSolid(buffer, view, ${SkyConstellation.coreScale}, opacity);
+            }
+            SkyMesh.draw(buffer);
+        }
+        if (materials.isEmpty()) return;
+
+        int previousTexture = RenderSystem.getShaderTexture(0);
+        RenderSystem.setShader(GameRenderer::getPositionTexShader);
+        RenderSystem.defaultBlendFunc();
+        RenderSystem.setShaderColor(1, 1, 1, opacity);
+        try {
+            for (var material : materials.entrySet()) {
+                RenderSystem.setShaderTexture(0, material.getKey());
+                buffer.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX);
+                for (Star star : material.getValue()) star.drawTexture(buffer, view);
+                SkyMesh.draw(buffer);
+            }
+        } finally {
+            RenderSystem.setShaderTexture(0, previousTexture);
+            RenderSystem.setShaderColor(1, 1, 1, 1);
+        }
+    }
+
+    record Star(Point center, Point right, Point down, Color color, ResourceLocation texture) {
+        private static final int[][] CORNERS = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
+
+        Star(Point center, Point right, Point down, int rgb, String texture) {
+            this(center, right, down, Color.rgb(rgb), texture == null ? null : ResourceLocation.tryParse(texture));
+        }
+
+        void drawSolid(BufferBuilder buffer, Matrix4f view, double scale, double opacity) {
+            for (int[] corner : CORNERS) {
+                Point position = center.offset(right, corner[0] * scale).offset(down, corner[1] * scale);
+                SkyMesh.emit(buffer, view, position, color, opacity);
+            }
+        }
+
+        void drawTexture(BufferBuilder buffer, Matrix4f view) {
+            for (int[] corner : CORNERS) {
+                Point position = center.offset(right, corner[0]).offset(down, corner[1]);
+                buffer.vertex(view, (float) position.x(), (float) position.y(), (float) position.z())
+                        .uv((corner[0] + 1) * 0.5F, (corner[1] + 1) * 0.5F).endVertex();
+            }
+        }
+    }
+}
+`;
+  }
+
   function mesh(packageName) {
     return `package ${packageName};
 
@@ -403,9 +515,13 @@ final class SkyMesh {
     }
 
     static void beginColor(BufferBuilder buffer) {
+        beginColor(buffer, VertexFormat.Mode.TRIANGLES);
+    }
+
+    static void beginColor(BufferBuilder buffer, VertexFormat.Mode mode) {
         RenderSystem.setShader(GameRenderer::getPositionColorShader);
         RenderSystem.defaultBlendFunc();
-        buffer.begin(VertexFormat.Mode.TRIANGLES, DefaultVertexFormat.POSITION_COLOR);
+        buffer.begin(mode, DefaultVertexFormat.POSITION_COLOR);
     }
 
     static void draw(BufferBuilder buffer) {
@@ -452,5 +568,6 @@ final class SkyMesh {
 `;
   }
 
-  globalThis.ForgeSkyLayers = Object.freeze({ gradient, vanillaBackground, stars, aurora, planet, mesh, region });
+  globalThis.ForgeSkyLayers = Object.freeze({ gradient, vanillaBackground, stars, aurora, planet, constellation, constellationInstance,
+    mesh, region });
 })();

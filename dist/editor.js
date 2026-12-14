@@ -30,6 +30,7 @@
     "sine-aurora": '<path d="M3 16c4 0 4-8 9-8s5 6 9 6"/><circle cx="3" cy="16" r="1.5"/><circle cx="12" cy="8" r="1.5"/><circle cx="21" cy="14" r="1.5"/>',
     stars: '<path d="m11 3 1.7 5.3L18 10l-5.3 1.7L11 17l-1.7-5.3L4 10l5.3-1.7L11 3Zm7 12v6m-3-3h6"/>',
     planet: '<circle cx="12" cy="12" r="7"/><ellipse cx="12" cy="12" rx="11" ry="3" transform="rotate(-30 12 12)"/>',
+    constellation: '<path d="m4 15 6-9 8 3 2 10"/><circle cx="4" cy="15" r="1.5"/><circle cx="10" cy="6" r="1.5"/><circle cx="18" cy="9" r="1.5"/><circle cx="20" cy="19" r="1.5"/>',
     sky: '<path d="M7 17H5a3 3 0 0 1 0-6 5 5 0 0 1 9.5-1.8A4 4 0 1 1 17 17H7Z"/>',
     close: '<path d="m6 6 12 12M18 6 6 18"/>',
     download: '<path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/>',
@@ -58,6 +59,7 @@
   let layers = [...SkySceneDocument.objects(rendering)];
   let objects;
   let planetImages = new Map();
+  let constellationImages = new Map();
   const textureLoads = new WeakMap();
   const textureRequests = new WeakMap();
   const embeddedTextures = new Set();
@@ -134,6 +136,7 @@
       sliders: [["count", "星星数量"], ["brightness", "亮度", percent], ["size", "角半径", degrees], ["twinkle", "闪烁强度", percent]]
     },
     planet: { title: "行星", enable: "planet" },
+    constellation: { title: "星座", enable: "constellation" },
     sky: {
       title: "天空渐变",
       colors: [
@@ -306,6 +309,7 @@
   }
 
   function updateSettings() {
+    syncConstellationImages();
     const saved = persist();
     refreshSliders();
     redraw = true;
@@ -453,18 +457,42 @@
   function changeRange(edits) {
     const key = rangeKeys[selectedObject.type];
     const current = selectedObject.properties[key];
-    const next = SkyRange.normalize({ ...current, ...edits }, current);
+    const next = selectedObject.type === "constellation" ? SkyConstellation.normalizeRange({ ...current, ...edits })
+      : SkyRange.normalize({ ...current, ...edits }, current);
     if (selectedObject.type === "planet") next.outer = SkyRange.clamp(next.outer, ...SkyRange.fields.radius.slice(0, 2));
     if (Object.keys(next).every(field => next[field] === current[field])) return;
     selectedObject.properties = { ...selectedObject.properties, [key]: next };
     updateSettings();
   }
 
-  async function decodePlanetImage(texture) {
+  async function decodeTexture(texture) {
     const image = new Image();
     image.src = texture;
     await image.decode();
     return image;
+  }
+
+  function constellationTextures(layers) {
+    return new Set(layers.filter(node => node.type === "constellation")
+      .flatMap(node => node.properties.constellationStars.map(star => star.texture)).filter(Boolean));
+  }
+
+  function syncConstellationImages() {
+    const textures = constellationTextures(layers);
+    for (const texture of constellationImages.keys()) {
+      if (!textures.has(texture)) constellationImages.delete(texture);
+    }
+    for (const texture of textures) {
+      if (constellationImages.has(texture)) continue;
+      const entry = {};
+      constellationImages.set(texture, entry);
+      void decodeTexture(texture).then(image => {
+        entry.image = image;
+        redraw = true;
+      }, () => {
+        if (constellationImages.get(texture) === entry) storageStatus.textContent = "无法读取已保存的星星贴图";
+      });
+    }
   }
 
   async function loadPlanetImage(node) {
@@ -474,7 +502,7 @@
     textureLoads.delete(node);
     redraw = true;
     if (!texture) return;
-    const load = decodePlanetImage(texture);
+    const load = decodeTexture(texture);
     textureLoads.set(node, load);
     try {
       const image = await load;
@@ -492,10 +520,10 @@
     void loadPlanetImage(node);
   }
 
-  function planetTextureControl(node) {
+  function textureControl(label, key, read, write, owner) {
     const wrapper = element("section", "controls");
-    const title = element("h4", "planet-texture-title", "行星贴图");
-    title.id = "planet-texture-title";
+    const title = element("h4", "planet-texture-title", label);
+    title.id = "material-title";
     wrapper.setAttribute("aria-labelledby", title.id);
     const input = element("input");
     input.type = "file";
@@ -503,13 +531,13 @@
     input.hidden = true;
     const choose = element("button", "button subtle");
     choose.type = "button";
-    choose.setAttribute("aria-describedby", "planet-texture-hint");
+    choose.setAttribute("aria-describedby", "material-hint");
     choose.addEventListener("click", () => input.click());
     const remove = element("button", "button subtle", "移除贴图");
     remove.type = "button";
     const preview = element("div", "planet-texture-preview");
     const thumbnail = element("img");
-    thumbnail.alt = "当前行星贴图";
+    thumbnail.alt = "当前" + label;
     thumbnail.addEventListener("load", () => {
       const { naturalWidth, naturalHeight } = thumbnail;
       const side = Math.max(naturalWidth, naturalHeight);
@@ -533,38 +561,40 @@
     const limit = SkyPlanet.maxTextureSize;
     const details = element("div", "help");
     const hint = element("p", "", `支持 PNG、JPEG 或 WebP，最大 ${limit} × ${limit} 像素。图片将居中裁成正方形。`);
-    hint.id = "planet-texture-hint";
+    hint.id = "material-hint";
     const status = element("p");
     status.setAttribute("role", "status");
     details.append(hint, status);
+    const requestOwner = owner ?? wrapper;
+    const isCurrent = request => textureRequests.get(requestOwner) === request && (owner || wrapper.isConnected);
     input.addEventListener("change", async () => {
       const file = input.files[0];
       if (!file) return;
       input.value = "";
       const request = Symbol();
-      textureRequests.set(node, request);
+      textureRequests.set(requestOwner, request);
       status.textContent = "正在读取贴图…";
       try {
         const texture = SkyPlanet.normalizeTexture(await SkyPlanet.importTexture(file));
-        if (!texture) throw new Error("Invalid planet texture");
-        if (request !== textureRequests.get(node)) return;
-        setPlanetTexture(node, texture);
-        status.textContent = "已加载圆盘贴图";
+        if (!texture) throw new Error("Invalid texture");
+        if (!isCurrent(request)) return;
+        write(texture);
+        status.textContent = "已加载贴图";
       } catch (error) {
-        if (request !== textureRequests.get(node)) return;
+        if (!isCurrent(request)) return;
         status.textContent = error instanceof RangeError ? error.message : "无法读取这张图片，请选择有效的 PNG、JPEG 或 WebP。";
       }
     });
     remove.addEventListener("click", () => {
-      textureRequests.delete(node);
-      setPlanetTexture(node, "");
+      textureRequests.delete(requestOwner);
+      write("");
       status.textContent = "已移除贴图";
       choose.focus();
     });
 
     let shownTexture;
     function refreshTexture() {
-      const texture = node.properties.planetTexture;
+      const texture = read();
       if (texture === shownTexture) return;
       shownTexture = texture;
       choose.textContent = texture ? "更换贴图" : "选择贴图";
@@ -572,7 +602,7 @@
       if (texture) thumbnail.src = texture;
       else thumbnail.removeAttribute("src");
     }
-    sliderUpdates.set("planetTexture", refreshTexture);
+    sliderUpdates.set(key, refreshTexture);
     refreshTexture();
     wrapper.append(title, input, row, details);
     return wrapper;
@@ -583,9 +613,10 @@
     const fields = element("div", "controls section-fields");
     const key = rangeKeys[node.type];
     const isPlanet = node.type === "planet";
+    const isConstellation = node.type === "constellation";
     const read = field => node.properties[key][field];
-    details.open = true;
-    if (!isPlanet) {
+    details.open = !isConstellation;
+    if (!isPlanet && !isConstellation) {
       const label = element("label", "number-field", "形状");
       const shapes = element("select");
       for (const [value, name] of [["cap", "球冠"], ["sector", "扇形"], ["ring", "环形带"], ["arc", "弧带"]]) {
@@ -607,16 +638,191 @@
       label.append(shapes);
       fields.append(label);
     }
-    const angles = isPlanet ? [["yaw", "中心方位"], ["pitch", "中心仰角"], ["roll", "贴图旋转"], ["radius", "行星角半径"]]
+    const angles = isPlanet || isConstellation ? [["yaw", "中心方位"], ["pitch", "中心仰角"],
+      ["roll", isPlanet ? "贴图旋转" : "绕轴旋转"], ["radius", isPlanet ? "行星角半径" : "星座角半径"]]
       : [["yaw", "轴向方位"], ["pitch", "轴向仰角"], ["roll", "绕轴旋转"], ["start", "起始角"],
         ["sweep", "扫过角"], ["inner", "内角"], ["outer", "外角"]];
     fields.append(...angles.map(([field, label]) => {
       const property = field === "radius" ? "outer" : field;
-      return slider([field, label, degrees], SkyRange.fields, () => read(property), (_, value) =>
+      const ranges = isConstellation ? { ...SkyRange.fields, radius: [0, 90, 0.05] } : SkyRange.fields;
+      return slider([field, label, degrees], ranges, () => read(property), (_, value) =>
         changeRange({ [property]: value }));
     }));
     details.append(element("summary", "", "显示范围"), fields);
     return details;
+  }
+
+  function constellationControls(node) {
+    const wrapper = element("div", "controls");
+    const generation = element("details", "control-section");
+    generation.open = true;
+    const generationFields = element("div", "controls section-fields");
+    const editor = element("div", "controls section-fields");
+    const linksEditor = element("div", "controls section-fields");
+    const readStars = () => node.properties.constellationStars;
+    const readLinks = () => node.properties.constellationLinks;
+    const readRange = () => node.properties.constellationRange;
+    const save = (stars, links = readLinks()) => {
+      node.properties = { ...node.properties, constellationStars: stars, constellationLinks: links };
+      updateSettings();
+    };
+    const button = (label, click) => {
+      const control = element("button", "button subtle", label);
+      control.type = "button";
+      control.addEventListener("click", click);
+      return control;
+    };
+    const field = (label, input) => {
+      const row = element("label", "number-field", label);
+      row.append(input);
+      return row;
+    };
+    const number = (value, min, max, step = 1) => {
+      const input = element("input");
+      input.type = "number";
+      Object.assign(input, { value, min, max, step });
+      return input;
+    };
+    const status = element("p", "help");
+    status.setAttribute("role", "status");
+    const count = number(readStars().length || 7, 1, SkyConstellation.maxStars);
+    const linkCount = number(readStars().length ? readLinks().length : 6, 0, SkyConstellation.maxLinks(Number(count.value)));
+    count.addEventListener("input", () => {
+      if (count.validity.valid && count.value) linkCount.max = SkyConstellation.maxLinks(count.valueAsNumber);
+    });
+    const generate = button("随机生成", () => {
+      try {
+        const { stars, links } = SkyConstellation.generate(readRange(), count.valueAsNumber, linkCount.valueAsNumber,
+          { previous: readStars() });
+        save(stars, links);
+        rebuild(0);
+        status.textContent = `已生成 ${stars.length} 颗星星和 ${links.length} 条连线。`;
+      } catch (error) {
+        if (!(error instanceof RangeError)) throw error;
+        status.textContent = error.message;
+      }
+    });
+    generationFields.append(field("星星个数", count), field("连线数量", linkCount), generate,
+      element("p", "help", "随机生成会更新星星的位置、旋转和连线。"), status);
+    generation.append(element("summary", "", "生成星座"), generationFields);
+
+    const starsSection = element("details", "control-section");
+    starsSection.open = true;
+    starsSection.append(element("summary", "", "星星"), editor);
+    const linksSection = element("details", "control-section");
+    linksSection.append(element("summary", "", "连线"), linksEditor);
+    const starStatus = element("p", "help");
+    starStatus.setAttribute("role", "status");
+    const addStar = button("添加星星", () => {
+      const star = SkyConstellation.placeStar(readRange(), readStars());
+      if (!star) {
+        starStatus.textContent = "当前显示范围没有足够的空位。请扩大范围或重新摆放星星。";
+        return;
+      }
+      const index = readStars().length;
+      save([...readStars(), star]);
+      rebuild(index);
+    });
+
+    function starSelect(index) {
+      const select = element("select");
+      readStars().forEach((_, i) => select.add(new Option("星星 " + (i + 1), i)));
+      select.value = index;
+      return select;
+    }
+
+    function rebuild(index) {
+      editor.replaceChildren(addStar, starStatus);
+      starStatus.textContent = "";
+      addStar.disabled = readStars().length >= SkyConstellation.maxStars;
+      sliderUpdates.delete("starTexture");
+      sliderUpdates.delete("constellationStar");
+      sliderUpdates.delete("constellationStarScale");
+      sliderUpdates.delete("constellationStarRotation");
+      if (readStars().length) {
+        index = Math.min(index, readStars().length - 1);
+        const select = starSelect(index);
+        select.addEventListener("change", () => {
+          rebuild(Number(select.value));
+          editor.querySelector("select").focus();
+        });
+        const read = () => readStars()[index];
+        const edit = changes => save(readStars().map((star, i) => i === index ? { ...star, ...changes } : star));
+        const bearing = number("", 0, 360, 0.01);
+        const distance = number("", 0, 90, 0.01);
+        const visible = element("p", "help", "星星超出显示范围。");
+        const refresh = () => {
+          if (!read()) return;
+          bearing.value = Number(read().bearing.toFixed(2));
+          distance.value = Number(read().distance.toFixed(2));
+          visible.hidden = SkyConstellation.fits(read(), readRange());
+        };
+        sliderUpdates.set("constellationStar", refresh);
+        refresh();
+        bearing.addEventListener("change", () => {
+          if (Number.isFinite(bearing.valueAsNumber)) edit({ bearing: SkyRange.wrap(bearing.valueAsNumber, 360) });
+          else refresh();
+        });
+        distance.addEventListener("change", () => {
+          if (Number.isFinite(distance.valueAsNumber)) edit({ distance: SkyRange.clamp(distance.valueAsNumber, 0, 90) });
+          else refresh();
+        });
+        const scale = slider(["constellationStarScale", "星星缩放", percent],
+          { constellationStarScale: SkyConstellation.scaleRange }, () => read()?.scale ?? SkyConstellation.defaultScale,
+          (_, value) => edit({ scale: SkyConstellation.normalizeScale(value) }));
+        const rotation = slider(["constellationStarRotation", "星星旋转", degrees],
+          { constellationStarRotation: SkyConstellation.rotationRange }, () => read()?.rotation ?? 0,
+          (_, value) => edit({ rotation: SkyConstellation.normalizeRotation(value) }));
+        const material = textureControl("星星贴图", "starTexture", () => read()?.texture ?? "", texture => edit({ texture }));
+        const color = colorControl("星星颜色", read().color, value => edit({ color: value }));
+        const updateColorVisibility = () => { color.hidden = Boolean(read()?.texture); };
+        const refreshTexture = sliderUpdates.get("starTexture");
+        sliderUpdates.set("starTexture", () => { refreshTexture(); updateColorVisibility(); });
+        updateColorVisibility();
+        const remove = button("移除当前星星", () => {
+          const links = readLinks().filter(pair => !pair.includes(index))
+            .map(pair => pair.map(i => i > index ? i - 1 : i));
+          save(readStars().filter((_, i) => i !== index), links);
+          rebuild(index);
+          (editor.querySelector("select") ?? addStar).focus();
+        });
+        editor.prepend(field("编辑星星", select), field("相对方位（°）", bearing), field("距中心角（°）", distance),
+          scale, rotation, visible, color, material, remove);
+      }
+
+      const summary = linksSection.querySelector("summary");
+      const refreshSummary = () => { summary.textContent = `连线（${readLinks().length}）`; };
+      refreshSummary();
+      linksEditor.replaceChildren();
+      if (readStars().length < 2) {
+        linksEditor.append(element("p", "help", "添加至少两颗星星后即可连线。"));
+        return;
+      }
+      const start = starSelect(0);
+      const end = starSelect(1);
+      const pair = () => [Number(start.value), Number(end.value)].sort((a, b) => a - b);
+      const existing = ([a, b]) => readLinks().findIndex(([first, second]) => first === a && second === b);
+      const toggle = button("添加连线", () => {
+        const endpoints = pair();
+        if (endpoints[0] === endpoints[1]) return;
+        const index = existing(endpoints);
+        save(readStars(), index < 0 ? [...readLinks(), endpoints] : readLinks().filter((_, i) => i !== index));
+        refreshSummary();
+        refreshLink();
+      });
+      const refreshLink = () => {
+        toggle.disabled = start.value === end.value;
+        toggle.textContent = existing(pair()) < 0 ? "添加连线" : "移除连线";
+      };
+      start.addEventListener("change", refreshLink);
+      end.addEventListener("change", refreshLink);
+      refreshLink();
+      linksEditor.append(field("连线起点", start), field("连线终点", end), toggle);
+    }
+
+    rebuild(0);
+    wrapper.append(generation, rangeControls(node), starsSection, linksSection);
+    return wrapper;
   }
 
   function colorControl(label, value, update, showLabel = true) {
@@ -944,7 +1150,10 @@
         controls.append(details);
       }
     } else if (type === "planet") {
-      controls.append(planetTextureControl(node), slider(["planetTextureScale", "贴图缩放", percent]));
+      controls.append(textureControl("行星贴图", "planetTexture", () => node.properties.planetTexture,
+        texture => setPlanetTexture(node, texture), node), slider(["planetTextureScale", "贴图缩放", percent]));
+    } else if (type === "constellation") {
+      controls.append(constellationControls(node));
     } else {
       const colors = element("div", "colors");
       colors.append(...group.colors.map(([key, label]) => colorControl(label, node.properties[key], value => change(key, value))));
@@ -968,7 +1177,7 @@
       controls.append(wrapper);
     }
     if (group.help) controls.append(element("p", "help", group.help));
-    if (rangeKeys[type]) controls.append(rangeControls(node));
+    if (rangeKeys[type] && type !== "constellation") controls.append(rangeControls(node));
     if (Object.hasOwn(SkySceneDocument.objectTypes, type)) {
       const remove = element("button", "button subtle", "删除对象");
       remove.type = "button";
@@ -1454,7 +1663,7 @@
     if (redraw && hasPreview && now - lastPreviewDraw >= previewFrameInterval - 1 &&
         visiblePreviews.every(preview => usePreview(preview, "ready"))) {
       const options = {
-        playerView, showTerrain, showSkybox, showBounds, planetImages, skyReference,
+        playerView, showTerrain, showSkybox, showBounds, planetImages, constellationImages, skyReference,
         editPath: sceneTools.tool === "path" ? selectedObject.id : null,
         selection: selectedObject ? [...SkySceneDocument.objects(selectedObject)] : [],
         playerAspect: Math.max(1, playerCanvas.clientWidth) / Math.max(1, playerCanvas.clientHeight)
@@ -1800,6 +2009,7 @@
   for (const node of layers) {
     if (node.type === "planet") void loadPlanetImage(node);
   }
+  syncConstellationImages();
   canvas.addEventListener("contextmenu", event => event.preventDefault());
   canvas.addEventListener("keyup", event => {
     pressedKeys.delete(event.code);
@@ -2020,7 +2230,7 @@
     status.textContent = "已开始下载 " + filename;
   });
 
-  function applyProject(data, images) {
+  function applyProject(data, { planets, constellations }) {
     for (const node of layers) {
       if (node.type !== "planet") continue;
       textureLoads.delete(node);
@@ -2029,7 +2239,8 @@
     }
     inlinePlanetTextures = true;
     embeddedTextures.clear();
-    planetImages = images;
+    planetImages = planets;
+    constellationImages = constellations;
     scene = data.scene;
     [rendering, cameraObject] = scene.root.children;
     playerView = cameraObject.properties;
@@ -2071,14 +2282,20 @@
     try {
       const source = await file.text().catch(() => { throw new Error("无法读取工程文件。"); });
       data = SkyProjectFile.parse(source);
-      const planets = [...SkySceneDocument.objects(data.scene.root)].filter(node => node.properties?.planetTexture);
-      images = new Map(await Promise.all(planets.map(async node => {
-        try {
-          return [node.id, await decodePlanetImage(node.properties.planetTexture)];
-        } catch {
-          throw new Error("无法读取行星贴图：" + node.name);
-        }
-      })));
+      const objects = [...SkySceneDocument.objects(data.scene.root)];
+      const [planets, constellations] = await Promise.all([
+        Promise.all(objects.filter(node => node.properties?.planetTexture).map(async node => {
+          const image = await decodeTexture(node.properties.planetTexture).catch(() => {
+            throw new Error("无法读取行星贴图：" + node.name);
+          });
+          return [node.id, image];
+        })),
+        Promise.all([...constellationTextures(objects)].map(async texture => {
+          const image = await decodeTexture(texture).catch(() => { throw new Error("无法读取星星贴图。"); });
+          return [texture, { image }];
+        }))
+      ]);
+      images = { planets: new Map(planets), constellations: new Map(constellations) };
     } catch (error) {
       showProjectStatus("打开工程失败。" + error.message, true);
       return;

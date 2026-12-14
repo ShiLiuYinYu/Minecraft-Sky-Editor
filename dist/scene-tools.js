@@ -33,6 +33,11 @@
       rotate: [control("rangeRoll", "贴图旋转", "z")],
       scale: [control("rangeRadius", "行星角半径", "x"), control("planetTextureScale", "贴图缩放", "y", -90, "%")]
     },
+    constellation: {
+      move: move(["rangeYaw", "rangePitch"], ["中心方位", "中心仰角"]),
+      rotate: [control("rangeRoll", "绕轴旋转", "z")],
+      scale: [control("rangeRadius", "星座角半径", "x")]
+    },
     camera: {
       rotate: [control("yaw", "朝向", "x"), control("pitch", "俯仰", "y", 180)],
       scale: [control("fov", "视野", "z")]

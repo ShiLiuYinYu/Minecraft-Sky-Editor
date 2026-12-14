@@ -9,11 +9,11 @@
     + "else enum extends final finally float for goto if implements import instanceof int interface long native new "
     + "package private protected public return short static strictfp super switch synchronized this throw throws transient "
     + "try void volatile while true false null var yield record sealed permits").split(" "));
-  const typeNames = new Set(("AuroraLayer PlanetLayer SkyGradientLayer VanillaSkyBackground StarfieldLayer SkyLayer SkyMesh SkyWorkshopMod "
+  const typeNames = new Set(("AuroraLayer PlanetLayer ConstellationLayer SkyGradientLayer VanillaSkyBackground StarfieldLayer SkyLayer SkyMesh SkyWorkshopMod "
     + "BufferBuilder BufferUploader DefaultVertexFormat PoseStack Tesselator VertexFormat GlStateManager "
     + "RenderSystem Camera ClientLevel DimensionSpecialEffects GameRenderer ShaderInstance Matrix4f ResourceLocation "
     + "FogType LivingEntity MobEffects Dist RegisterDimensionSpecialEffectsEvent SubscribeEvent Mod Runnable Math "
-    + "Integer List Objects RegisterShadersEvent IOException Point Region Color String Override").toLowerCase().split(" "));
+    + "Integer List Objects RegisterShadersEvent IOException Point Region Color String Override ArrayList Base64 LinkedHashMap Map").toLowerCase().split(" "));
   const identifier = value => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(value) && !keywords.has(value);
   const windowsDevice = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i;
 
@@ -50,7 +50,7 @@
     };
   }
 
-  function scene(packageName, className, modId, effectsId, layers, hasAurora, hasPlanet, hasCustomSky, replacements) {
+  function scene(packageName, className, modId, effectsId, layers, hasAurora, hasPlanet, hasConstellation, hasCustomSky, replacements) {
     const { replaceSky, replaceSun, replaceMoon, replaceClouds } = replacements;
     const renderCelestials = "renderCelestials(buffer, rotatingView.set(view), level, partialTick, time.skyAngle());";
     const background = !replaceSky ? `
@@ -84,7 +84,7 @@ import org.joml.Matrix4f;
 
 ${hasAurora ? "import java.io.IOException;\n" : ""}import java.util.List;
 import java.util.Objects;
-${hasPlanet ? `\nimport ${packageName}.SkyMesh.Point;\nimport ${packageName}.SkyMesh.Region;\n` : ""}
+${hasPlanet || hasConstellation ? `\nimport ${packageName}.SkyMesh.Point;\n` : ""}${hasPlanet ? `import ${packageName}.SkyMesh.Region;\n` : ""}
 
 @Mod.EventBusSubscriber(modid = "${modId}", value = Dist.CLIENT, bus = Mod.EventBusSubscriber.Bus.MOD)
 public final class ${className} extends DimensionSpecialEffects.OverworldEffects {
@@ -287,7 +287,7 @@ void main() {
     };
   }
 
-  function modFiles(packageName, modId, projectName, effectsId, hasPlanet, replaceSky) {
+  function modFiles(packageName, modId, projectName, effectsId, hasPlanet, hasConstellation, replaceSky) {
     return {
       "README.md": `# ${projectName}
 
@@ -303,7 +303,7 @@ void main() {
 
 场景类中的 LAYERS 列表按编辑器中的顺序创建图层。极光实例的着色器位于 \`src/main/resources/assets/${modId}/shaders/core/sky_workshop/\`，以对象 ID 命名。${hasPlanet ? "行星实例使用 textures/sky_workshop/ 下以对象 ID 命名的 PNG 贴图。" : ""}
 
-${replaceSky ? "天空罩使用编辑器设置的白天和夜晚配色。" : "天空背景使用游戏提供的天空色和晨昏色，在编辑器图层下方绘制原版样式的天空罩和晨昏光晕。"}极光、星空和行星沿用各自的旋转开关、距日出时间和显示时段。图层收到的昼夜时间来自当前维度，设置了 \`fixed_time\` 的维度使用该固定时刻。
+${hasConstellation ? "星座的星星位置、颜色及连线保存在场景类中。星星自定义贴图位于 textures/sky_workshop/ 下对应的星座目录。\n\n" : ""}${replaceSky ? "天空罩使用编辑器设置的白天和夜晚配色。" : "天空背景使用游戏提供的天空色和晨昏色，在编辑器图层下方绘制原版样式的天空罩和晨昏光晕。"}各天空效果沿用各自的旋转开关、距日出时间和显示时段。图层收到的昼夜时间来自当前维度，设置了 \`fixed_time\` 的维度使用该固定时刻。
 
 场景类的 \`REPLACE_SUN\`、\`REPLACE_MOON\` 和 \`REPLACE_CLOUDS\` 保存导出时的替换选项。相应选项为 \`true\` 时，维度跳过该项原版渲染。保留的日月使用 Minecraft 纹理、时间和当前世界月相，保留的云层遵循游戏客户端的云设置。
 
@@ -398,6 +398,8 @@ side = "BOTH"
     const { replaceSky } = replacements;
     const hasAurora = layers.some(layer => SkyAurora.isType(layer.type));
     const hasPlanet = layers.some(({ type, properties }) => type === "planet" && properties.planet && properties.planetTexture);
+    const hasConstellation = layers.some(({ type, properties }) => type === "constellation" && properties.constellation &&
+      properties.constellationStars.some(star => SkyConstellation.fits(star, properties.constellationRange)));
     const hasCustomSky = replaceSky && layers.some(layer => layer.type === "sky");
     const files = {
       [java + "SkyLayer.java"]: layerInterface(packageName),
@@ -409,7 +411,7 @@ import net.minecraftforge.fml.common.Mod;
 @Mod("${modId}")
 public final class SkyWorkshopMod {}
 `,
-      ...modFiles(packageName, modId, projectName, effectsId, hasPlanet, replaceSky),
+      ...modFiles(packageName, modId, projectName, effectsId, hasPlanet, hasConstellation, replaceSky),
       [data + "dimension_type/" + effectsPath + ".json"]: json({
         effects: effectsId, natural: true, coordinate_scale: 1, ultrawarm: false,
         has_skylight: true, has_ceiling: false, ambient_light: 0, min_y: -64, height: 384,
@@ -434,6 +436,7 @@ public final class SkyWorkshopMod {}
     };
     if (hasAurora) files[java + "AuroraLayer.java"] = ForgeSkyLayers.aurora(packageName);
     if (hasPlanet) files[java + "PlanetLayer.java"] = ForgeSkyLayers.planet(packageName);
+    if (hasConstellation) files[java + "ConstellationLayer.java"] = ForgeSkyLayers.constellation(packageName);
     for (const { id, type, properties } of layers) {
       if (type === "sky") {
         if (!replaceSky) continue;
@@ -453,9 +456,23 @@ public final class SkyWorkshopMod {}
         const texture = "textures/" + effectsFolder + id + ".png";
         files[assets + texture] = SkyPlanet.pngBytes(properties.planetTexture);
         addLayer(`new PlanetLayer("${modId}:${texture}", ${ForgeSkyLayers.region(properties.planetRange)}, ${properties.planetTextureScale ?? 1})`, properties);
+      } else if (type === "constellation" && properties.constellation) {
+        const geometry = SkyConstellation.geometry(properties);
+        if (!geometry.stars.some(Boolean)) continue;
+        const texturePaths = new Map();
+        const textureId = (texture, index) => {
+          if (!texturePaths.has(texture)) {
+            const path = "textures/" + effectsFolder + id + "/star-" + (index + 1) + ".png";
+            texturePaths.set(texture, modId + ":" + path);
+            files[assets + path] = SkyPlanet.pngBytes(texture);
+          }
+          return texturePaths.get(texture);
+        };
+        addLayer(ForgeSkyLayers.constellationInstance(geometry, textureId), properties);
       }
     }
-    const source = scene(packageName, className, modId, effectsId, instances, hasAurora, hasPlanet, hasCustomSky, replacements);
+    const source = scene(packageName, className, modId, effectsId, instances, hasAurora, hasPlanet, hasConstellation,
+      hasCustomSky, replacements);
     return { projectName, effectsId, files: { [java + className + ".java"]: source, ...files } };
   }
 

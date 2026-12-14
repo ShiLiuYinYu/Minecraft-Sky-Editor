@@ -15,7 +15,8 @@
     dayZenith: "#4b8df8", dayHorizon: "#a9d6ff", dayNadir: "#6e9cce",
     zenith: "#070d22", horizon: "#203a55", nadir: "#08121e",
     vanillaClouds: true, vanillaCelestials: false,
-    planet: false, planetTexture: "", planetTextureScale: 1
+    planet: false, planetTexture: "", planetTextureScale: 1,
+    constellation: true
   });
   const presets = [
     { name: "翡翠之夜", settings: defaults },
@@ -89,6 +90,8 @@
     normalized.starRange = SkyRange.normalize(settings.starRange, SkyRange.stars);
     normalized.planetRange = SkyRange.normalize({ ...settings.planetRange, start: 0, inner: 0, sweep: 360 }, SkyRange.planet);
     normalized.planetRange.outer = clamp(normalized.planetRange.outer, ...SkyRange.fields.radius.slice(0, 2));
+    normalized.constellationRange = SkyConstellation.normalizeRange(settings.constellationRange);
+    Object.assign(normalized, SkyConstellation.normalize(settings.constellationStars, settings.constellationLinks));
     return normalized;
   }
 
@@ -292,6 +295,38 @@
     return mesh;
   }
 
+  function constellationMesh({ stars, links }) {
+    const white = [1, 1, 1];
+    const mesh = new Mesh(stars.length * 12 + links.length * 2);
+    for (const [a, b] of links) mesh.line(stars[a].center, stars[b].center, white, SkyConstellation.lineOpacity);
+    const lineEnd = mesh.length;
+    const textureBatches = new Map();
+    const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+    function square({ center, right, down }, scale, color, alpha) {
+      mesh.quad(...corners.map(([x, y]) => vertex(
+        center.map((value, i) => value + (x * right[i] + y * down[i]) * scale), color(x, y), alpha)));
+    }
+    for (const star of stars) {
+      if (!star) continue;
+      if (star.texture) {
+        if (!textureBatches.has(star.texture)) textureBatches.set(star.texture, []);
+        textureBatches.get(star.texture).push(star);
+      } else {
+        const color = rgb(star.color);
+        square(star, 1, () => color, SkyConstellation.haloOpacity);
+        square(star, SkyConstellation.coreScale, () => color, 1);
+      }
+    }
+    const colorEnd = mesh.length;
+    const materials = [];
+    for (const [texture, batch] of textureBatches) {
+      const start = mesh.length;
+      for (const star of batch) square(star, 1, (x, y) => [(x + 1) / 2, (y + 1) / 2, 0], 1);
+      materials.push({ texture, start, end: mesh.length });
+    }
+    return { mesh, lineEnd, colorEnd, materials };
+  }
+
   function drawStars(mesh, stars, settings, time) {
     mesh.length = 0;
     if (!settings.stars || !settings.brightness) return;
@@ -399,7 +434,8 @@
     const layers = {
       aurora: () => [SkyAurora.regions(settings), "#ffca78", radius],
       stars: () => [[SkyRange.region(settings.starRange)], "#aabaff", radius],
-      planet: () => [[SkyRange.region(settings.planetRange)], "#efc6a3", SkyPlanet.radius]
+      planet: () => [[SkyRange.region(settings.planetRange)], "#efc6a3", SkyPlanet.radius],
+      constellation: () => [[SkyRange.region(settings.constellationRange)], "#d6c9ff", SkyConstellation.radius]
     };
     if (!layers[layer]) return;
     const [regions, hex, distance] = layers[layer]();
@@ -432,7 +468,8 @@
     }
   }
 
-  function sceneFrame(layers, view, aspect, height, stars, frustum, showSkybox, planetImages, daylight, rotations, animationSeconds) {
+  function sceneFrame(layers, view, aspect, height, stars, frustum, showSkybox, planetImages, daylight, rotations, animationSeconds,
+      constellations, constellationImages) {
     const { right, up, forward } = cameraAxes(view);
     const eye = view.position;
     const width = height * aspect;
@@ -484,6 +521,8 @@
         point = areaCenter(area, 0.82);
       } else if (type === "planet") {
         point = SkyRange.frame(offset(properties.planetRange)).axis.map(value => value * SkyPlanet.radius);
+      } else if (type === "constellation") {
+        point = SkyRange.frame(offset(properties.constellationRange)).axis.map(value => value * SkyConstellation.radius);
       } else {
         return null;
       }
@@ -605,17 +644,21 @@
       };
     }
 
+    function nearSegment(a, b, x, y) {
+      if (!a || !b) return false;
+      const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+      const lengthSquared = dx * dx + dy * dy;
+      if (!lengthSquared) return false;
+      const t = clamp(((x - a[0]) * dx + (y - a[1]) * dy) / lengthSquared, 0, 1);
+      return Math.hypot(a[0] + t * dx - x, a[1] + t * dy - y) <= 5;
+    }
+
     function pick(x, y) {
       // Match the visible frustum before testing the procedural layers behind it.
       for (let i = 0; i < frustum.length; i += 14) {
         const a = project(frustum.data.subarray(i, i + 3));
         const b = project(frustum.data.subarray(i + 7, i + 10));
-        if (!a || !b) continue;
-        const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
-        const lengthSquared = dx * dx + dy * dy;
-        if (!lengthSquared) continue;
-        const t = clamp(((x - a[0]) * dx + (y - a[1]) * dy) / lengthSquared, 0, 1);
-        if (Math.hypot(a[0] + t * dx - x, a[1] + t * dy - y) <= 5) return "camera-1";
+        if (nearSegment(a, b, x, y)) return "camera-1";
       }
 
       const hits = hitDirections(x, y, SKY_RADIUS);
@@ -629,6 +672,14 @@
         if (SkyDaylight.opacity(properties.displayPeriod, daylight) === 0) continue;
         if (type === "planet" && properties.planet && planetImages.get(id) &&
             globeHits.some(({ direction }) => SkyRange.contains(areas.get(id)[0], toLocal(direction, id)))) return id;
+        if (type === "constellation" && properties.constellation) {
+          const geometry = constellations.get(id)?.geometry;
+          if (!geometry) continue;
+          const points = geometry.stars.map(star => star ? projectLayer(star.center, id) : null);
+          if (points.some((point, i) => point && Math.hypot(x - point[0], y - point[1]) <= 6 &&
+              (!geometry.stars[i].texture || constellationImages.get(geometry.stars[i].texture)?.image)) ||
+              geometry.links.some(([a, b]) => nearSegment(points[a], points[b], x, y))) return id;
+        }
         if (SkyAurora.isType(type) && SkyAurora.isPlane(properties)) {
           if (!properties.aurora || properties.opacity <= 0) continue;
           const localEye = toLocal(eye, id);
@@ -822,6 +873,8 @@
     let celestialPreview;
     let cloudPreview;
     const planets = new Map();
+    const constellations = new Map();
+    const starTextures = new Map();
     const starMesh = new Mesh(ranges.count[1] * 12);
     upload(hillMesh, hillBuffer, gl.STATIC_DRAW);
     upload(gridMesh, gridBuffer, gl.STATIC_DRAW);
@@ -835,6 +888,19 @@
     let boundsEnds = [];
     let frustumView;
     let frustumAspect;
+
+    function bindImage(resource, image) {
+      gl.bindTexture(gl.TEXTURE_2D, resource.texture);
+      if (resource.image === image) return;
+      resource.image = image;
+      const side = Math.max(image.naturalWidth, image.naturalHeight);
+      const filter = side <= SkyPlanet.pixelArtMaxSize ? gl.NEAREST : gl.LINEAR;
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+    }
 
     let fence;
     function ready() {
@@ -860,8 +926,8 @@
 
     let sized = false;
     function render(layers, view, { animationSeconds, daylight }, options) {
-      const { playerView, playerAspect, showTerrain, showSkybox, showBounds, selection, planetImages, skyReference, editPath,
-        settledSize } = options;
+      const { playerView, playerAspect, showTerrain, showSkybox, showBounds, selection, planetImages, constellationImages,
+        skyReference, editPath, settledSize } = options;
       const { clientWidth, clientHeight } = canvas;
       const cssWidth = Math.max(1, clientWidth);
       const cssHeight = Math.max(1, clientHeight);
@@ -910,6 +976,16 @@
         gl.deleteTexture(resource.texture);
         gl.deleteBuffer(resource.buffer);
         planets.delete(id);
+      }
+      for (const [id, resource] of constellations) {
+        if (layers.some(layer => layer.id === id)) continue;
+        gl.deleteBuffer(resource.buffer);
+        constellations.delete(id);
+      }
+      for (const [key, resource] of starTextures) {
+        if (constellationImages.has(key)) continue;
+        gl.deleteTexture(resource.texture);
+        starTextures.delete(key);
       }
 
       gl.clearColor(...(inScene ? [0.043, 0.061, 0.082, 1] : [0, 0, 0, 1]));
@@ -979,6 +1055,27 @@
           if (plane) gl.drawArrays(gl.TRIANGLES, 0, 3);
           else draw(skyMesh, skyBuffer);
           gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        } else if (type === "constellation" && properties.constellation) {
+          let resource = constellations.get(id);
+          if (resource?.properties !== properties) {
+            const geometry = SkyConstellation.geometry(properties);
+            resource = { ...constellationMesh(geometry), properties, geometry, buffer: resource?.buffer ?? gl.createBuffer() };
+            constellations.set(id, resource);
+            upload(resource.mesh, resource.buffer, gl.STATIC_DRAW);
+          }
+          const { mesh, buffer, lineEnd, colorEnd, materials } = resource;
+          use(flat, rotation, opacity);
+          draw(mesh, buffer, gl.LINES, 0, lineEnd);
+          draw(mesh, buffer, gl.TRIANGLES, lineEnd, colorEnd);
+          for (const { texture, start, end } of materials) {
+            const image = constellationImages.get(texture)?.image;
+            if (!image) continue;
+            if (!starTextures.has(texture)) starTextures.set(texture, { texture: gl.createTexture() });
+            bindImage(starTextures.get(texture), image);
+            textured ??= createProgram(texturedSource);
+            use(textured, rotation, opacity);
+            draw(mesh, buffer, gl.TRIANGLES, start, end);
+          }
         } else if (type === "planet" && properties.planet) {
           const image = planetImages.get(id);
           if (!image) continue;
@@ -995,17 +1092,7 @@
             resource.mesh = planetMesh(range, textureScale);
             upload(resource.mesh, resource.buffer, gl.STATIC_DRAW);
           }
-          gl.bindTexture(gl.TEXTURE_2D, resource.texture);
-          if (resource.image !== image) {
-            resource.image = image;
-            const side = Math.max(image.naturalWidth, image.naturalHeight);
-            const filter = side <= SkyPlanet.pixelArtMaxSize ? gl.NEAREST : gl.LINEAR;
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
-          }
+          bindImage(resource, image);
           use(textured, rotation, opacity);
           draw(resource.mesh, resource.buffer);
         }
@@ -1081,7 +1168,7 @@
 
       finishFrame();
       return sceneFrame(visibleLayers, view, aspect, cssHeight, stars, frustumMesh, showSkybox, planetImages,
-        daylight, rotations, animationSeconds);
+        daylight, rotations, animationSeconds, constellations, constellationImages);
     }
     return { ready, draw: render };
   }
