@@ -4,6 +4,18 @@
 
 编辑器默认使用[轻量预览](dist/index.html#preview-lite)，保留两个视口并降低渲染分辨率和刷新频率。需要更清晰的画面时，可在顶部切换到[标准预览](dist/index.html#preview-standard)。如果浏览器仍反复显示 `STATUS_ACCESS_VIOLATION`，可打开[关闭预览](dist/index.html#preview-off)，在同一浏览器中继续编辑并导出原来的场景。切换预览模式会重新加载页面。
 
+## 打包给测试者
+
+在项目根目录打开 PowerShell，运行以下命令。ZIP 会保存到当前 Windows 用户的桌面，文件名带上打包时间。
+
+```powershell
+$skyEditorDesktop = [Environment]::GetFolderPath('DesktopDirectory')
+$skyEditorZip = Join-Path $skyEditorDesktop "Minecraft-Sky-Editor-test-$(Get-Date -Format 'yyyyMMdd-HHmmss').zip"
+Compress-Archive -LiteralPath 'dist', 'README.md', 'LICENSE' -DestinationPath $skyEditorZip
+```
+
+把 ZIP 发给测试者。解压整个压缩包后，用支持 WebGL 2 的浏览器打开 `dist/index.html`，即可离线测试编辑器，无需安装 Minecraft 或 Java。
+
 ## 保存和打开工程
 
 - 点击顶部的「保存工程」，下载 `sky-workshop.mcsky.json`。文件包含场景层级、对象参数、行星贴图、玩家镜头，以及 Forge 导出的标识和替换选项。
@@ -46,6 +58,7 @@
 ### 渲染对象
 
 - 选中极光后，可在检查器的「噪声类型」为该对象选择「有符号噪声」或「旧版正弦波」。有符号噪声用 18 步定向采样形成帷幕，参考 [Hankz 的极光光幕演示](https://shader01.hkz404.com/lessons/aurora-curtain/)。旧版正弦波沿用旧 Java 极光的波形和随机亮纹。两个选项均可实时预览，选择会随场景保存并写入 Forge 工程。
+- 在「天空球面」模式下，使用「有符号噪声」的极光会累加沿视线采样到的亮度。靠近下缘时，落在发光区域内的采样点较少，往上才逐渐变亮，所以「下缘模糊度」设为 0 时也可能有一段明暗过渡。多层帷幕的下缘错开时，过渡还会变宽。「正弦极光」对象沿轴线向上绘制帷幕，低于帷幕下缘的部分会被裁掉，因此同样设置下轮廓通常更清晰。可以把两种对象都设为 1 层帷幕、下缘模糊度设为 0，对比光幕中段的下缘。(使用符号噪声的极光更容易模糊)
 - 在「极光」中用 2–6 个色标设置帷幕渐变。下缘和上缘固定在 0% 与 100%，中间色标可以调整高度或移除。旧设置中的底色和顶色会自动成为两个端点。
 - 点击「渲染对象」旁的 `+`，可先输入名称，再添加极光、正弦极光、行星或组。留空会使用带序号的名称，新条目会立即选中。在检查器点击「删除对象」，或在选择模式下按 Delete，可删除可移动的渲染对象。
 - 选中「正弦极光」后按 G 可移动整条轴线。按 P 或点击检查器中的「在视口编辑」，可拖动编号控制点，或用当前控制点上的箭头沿轴调整。天空球面模式在球面上编辑轴线，等高平面模式在底部平面上编辑轴线。旋转中心为「玩家镜头」时，可用右键绕玩家转到另一侧。按 V 或 Esc 退出轴线编辑。
