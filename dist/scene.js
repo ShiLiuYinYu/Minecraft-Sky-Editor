@@ -456,25 +456,74 @@
     const toWorld = (point, id) => rotate(point, id, 1);
     const toLocal = (point, id) => rotate(point, id, -1);
     const projectLayer = (point, id) => project(toWorld(point, id));
-    const anchors = new Map([["camera-1", project([0, 0, 0])]]);
+    const layerById = new Map(layers.map(layer => [layer.id, layer]));
     const areas = new Map();
     const paths = new Map();
     for (const { id, type, properties } of layers) {
       if (type === "aurora") {
-        const regions = SkyAurora.regions(properties);
-        areas.set(id, regions);
-        const center = areaCenter(regions[0], 0.5);
-        anchors.set(id, projectLayer(SkyAurora.isPlane(properties) ? SkyAurora.planePoint(center, properties) : center, id));
+        areas.set(id, SkyAurora.regions(properties));
       } else if (type === "sine-aurora") {
         paths.set(id, SkyAurora.isPlane(properties) ? SkyAurora.planePath(properties) : SkyAuroraPath.geometry(properties.auroraPath));
       } else if (type === "planet") {
-        const area = SkyRange.region(properties.planetRange);
-        areas.set(id, [area]);
-        anchors.set(id, projectLayer(area.axis.map(value => value * SkyPlanet.radius), id));
-      } else if (type === "stars") {
-        const area = SkyRange.region(properties.starRange);
-        anchors.set(id, projectLayer(areaCenter(area, area.sweep === TAU ? 0.82 : 0.5), id));
+        areas.set(id, [SkyRange.region(properties.planetRange)]);
       }
+    }
+
+    function pivot(layer, index, { yaw = 0, pitch = 0, lift = 0, rotatePoint } = {}) {
+      const { id, type, properties } = layer;
+      const offset = angles => ({ ...angles, yaw: angles.yaw + yaw, pitch: angles.pitch + pitch });
+      let point;
+      if (type === "sine-aurora") {
+        point = SkyAuroraPath.direction(offset(properties.auroraPath[index])).map(value => value * SKY_RADIUS);
+      } else if (type === "aurora") {
+        const range = offset(properties.auroraRange);
+        const area = { ...areas.get(id)[0], ...SkyRange.frame(range) };
+        point = areaCenter(area, 0.5);
+      } else if (type === "stars") {
+        const area = SkyRange.region(offset(properties.starRange));
+        point = areaCenter(area, 0.82);
+      } else if (type === "planet") {
+        point = SkyRange.frame(offset(properties.planetRange)).axis.map(value => value * SkyPlanet.radius);
+      } else {
+        return null;
+      }
+      if (rotatePoint) point = rotatePoint(point);
+      if (SkyAurora.isType(type) && SkyAurora.isPlane(properties)) {
+        point = SkyAurora.planePoint(point, properties);
+        point[1] += lift;
+      }
+      return projectLayer(point, id);
+    }
+
+    function gizmo(node, index, groupFacing) {
+      const pixelsPerDegree = height / view.fov;
+      const derivative = (a, b) => a && b ? [(a[0] - b[0]) / 2, (a[1] - b[1]) / 2] : null;
+      if (node.type === "camera") return { origin: project([0, 0, 0]), pixelsPerDegree };
+      if (node.type === "group") {
+        const members = node.children.flatMap(child => {
+          const layer = layerById.get(child.id);
+          if (!layer) return [];
+          const index = Math.floor((layer.properties.auroraPath?.length ?? 0) / 2);
+          const point = pivot(layer, index);
+          return point && point[0] >= 0 && point[0] <= width && point[1] >= 0 && point[1] <= height ? [{ layer, index }] : [];
+        });
+        const from = SkyRange.frame({ ...groupFacing, roll: 0 });
+        const center = (yaw, pitch) => {
+          const to = SkyRange.frame({ yaw: groupFacing.yaw + yaw, pitch: groupFacing.pitch + pitch, roll: 0 });
+          const rotatePoint = point => SkyRange.rotate(point, from, to);
+          const points = members.map(({ layer, index }) => pivot(layer, index, { rotatePoint })).filter(Boolean);
+          return points.length ? [0, 1].map(i => points.reduce((sum, p) => sum + p[i], 0) / points.length) : null;
+        };
+        return { origin: center(0, 0), pixelsPerDegree,
+          x: derivative(center(1, 0), center(-1, 0)), y: derivative(center(0, 1), center(0, -1)) };
+      }
+      const layer = layerById.get(node.id);
+      if (!layer) return null;
+      const origin = pivot(layer, index);
+      return { origin, pixelsPerDegree,
+        x: derivative(pivot(layer, index, { yaw: 1 }), pivot(layer, index, { yaw: -1 })),
+        y: derivative(pivot(layer, index, { pitch: 1 }), pivot(layer, index, { pitch: -1 })),
+        z: derivative(pivot(layer, index, { lift: 1 }), pivot(layer, index, { lift: -1 })) };
     }
 
     function screenRay(x, y) {
@@ -607,7 +656,7 @@
       return null;
     }
 
-    return { anchors, pick, planetDrag, pathPoints, pathDrag };
+    return { gizmo, pick, planetDrag, pathPoints, pathDrag };
   }
 
   function createRenderer(canvas, { lightweight = false } = {}) {

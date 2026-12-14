@@ -846,7 +846,7 @@
       title.append(element("h3", "", node.name));
       const controls = element("div", "controls");
       const canMove = node.children.some(SkySceneTools.groupMovable);
-      controls.append(element("p", "help", canMove ? "按 G 切换到移动工具，在场景视口拖动整组。"
+      controls.append(element("p", "help", canMove ? "按 G 显示整组的移动手柄，拖动轴箭头或中心方块。"
         : "将带显示范围或轴线的对象拖到组名上，即可整体移动。"));
       const ungroup = element("button", "button subtle", "解散组");
       ungroup.type = "button";
@@ -1289,26 +1289,11 @@
   let fastMove = false;
   const sceneTools = SkySceneTools.create({
     viewport, canvas, onSelect: id => selectSceneObject(objects.get(id) ?? null),
-    readPathIndex: () => pathIndex,
-    ranges: { ...SkyScene.ranges, ...playerRanges, ...rangeHandles },
-    read(key) {
-      if (selectedObject?.type === "camera") return readPlayerField(key);
-      const properties = selectedObject?.properties;
-      return key.startsWith("range") ? properties?.[rangeKeys[selectedObject.type]][rangeField(key)] : properties?.[key];
-    },
-    write(key, value) {
-      if (selectedObject?.type === "camera") {
-        setPlayerView({ ...playerView, [key]: value });
-      } else if (selectedObject && key.startsWith("range")) {
-        const field = rangeField(key);
-        if (["yaw", "roll"].includes(field) && (value < -180 || value > 180)) value = wrapYaw(value + 180) - 180;
-        changeRange({ [field]: Number(value.toFixed(2)) });
-      } else if (selectedObject) {
-        const [min, max] = SkyScene.ranges[key];
-        value = Number(SkyScene.clamp(value, min, max).toFixed(2));
-        if (value !== selectedObject.properties[key]) change(key, value);
-      }
-    },
+    readPathIndex: () => pathIndex, readGroupFacing: () => groupGeometry(selectedObject).facing,
+    ranges: { ...SkyScene.ranges, ...playerRanges, ...rangeHandles,
+      pathYaw: SkyRange.fields.yaw, pathPitch: SkyRange.fields.pitch,
+      groupYaw: SkyRange.fields.yaw, groupPitch: SkyRange.fields.pitch },
+    read: readTransformField, beginEdit: beginHandleEdit, onPathKey: removePathPoint,
     redraw: () => { redraw = true; }
   });
 
@@ -1557,19 +1542,37 @@
     });
   }
 
-  function beginGroupDrag(group, x, y, sensitivity) {
-    const members = group.children.filter(SkySceneTools.groupMovable).map(node => {
+  function groupGeometry(selection) {
+    const nodes = selection.type === "group" ? selection.children.filter(SkySceneTools.groupMovable) : [selection];
+    const members = nodes.map(node => {
       const key = rangeKeys[node.type] ?? "auroraPath";
       const original = node.properties[key];
       const middle = key === "auroraPath" ? original[Math.floor(original.length / 2)] : original;
       const axis = SkyAuroraPath.direction(middle);
       return { node, key, original, axis, yaw: middle.yaw };
     });
-    if (!members.length) return null;
     const sum = [0, 0, 0];
     for (const { axis } of members) axis.forEach((value, i) => { sum[i] += value; });
     const facing = SkyRange.angles(Math.hypot(...sum) < 1e-9 ? members[0].axis : sum, members[0].yaw);
+    return { members, facing };
+  }
+
+  const angleField = key => key.endsWith("Yaw") ? "yaw" : "pitch";
+  const signedAngle = value => value < -180 || value > 180 ? wrapYaw(value + 180) - 180 : value;
+
+  function readTransformField(key) {
+    const { type, properties } = selectedObject;
+    if (type === "camera") return readPlayerField(key);
+    if (key.startsWith("group")) return Number(groupGeometry(selectedObject).facing[angleField(key)].toFixed(2));
+    if (key.startsWith("path")) return properties.auroraPath[pathIndex][angleField(key)];
+    if (key.startsWith("range")) return properties[rangeKeys[type]][rangeField(key)];
+    return properties[key];
+  }
+
+  function beginGroupEdit(values) {
+    const { members, facing } = groupGeometry(selectedObject);
     const from = SkyRange.frame({ ...facing, roll: 0 });
+    for (const key of Object.keys(values)) values[key] = facing[angleField(key)];
     function apply(to) {
       for (const { node, key, original } of members) {
         let geometry = original;
@@ -1583,16 +1586,55 @@
       updateSettings();
     }
     return {
-      move(nextX, nextY) {
-        const yaw = facing.yaw + (nextX - x) * sensitivity;
-        const pitch = SkyRange.clamp(facing.pitch - (nextY - y) * sensitivity, -90, 90);
-        apply(SkyRange.frame({ yaw, pitch, roll: 0 }));
+      values,
+      write({ groupYaw = facing.yaw, groupPitch = facing.pitch }) {
+        const pitch = SkyRange.clamp(groupPitch, -90, 90);
+        apply(groupYaw === facing.yaw && pitch === facing.pitch ? null :
+          SkyRange.frame({ yaw: groupYaw, pitch, roll: 0 }));
       },
       cancel: () => apply(null)
     };
   }
 
-  function beginViewportTransform(x, y, view) {
+  function beginHandleEdit(keys) {
+    const node = selectedObject;
+    const { type, properties } = node;
+    const originalPlayerView = playerView;
+    const index = pathIndex;
+    const [key] = keys;
+    const values = Object.fromEntries(keys.map(field => [field, readTransformField(field)]));
+    if (key.startsWith("group")) return beginGroupEdit(values);
+    return {
+      values,
+      write(edits) {
+        if (type === "camera") {
+          setPlayerView({ ...playerView, ...edits });
+        } else if (key.startsWith("path")) {
+          const { pathYaw = values.pathYaw ?? properties.auroraPath[index].yaw,
+            pathPitch = values.pathPitch ?? properties.auroraPath[index].pitch } = edits;
+          movePathPoint(index, { yaw: signedAngle(pathYaw), pitch: pathPitch });
+        } else if (key.startsWith("range")) {
+          const range = properties[rangeKeys[type]];
+          const next = Object.fromEntries(Object.entries(edits).map(([field, value]) => {
+            const name = rangeField(field);
+            return [name, ["yaw", "roll", "start"].includes(name) ? signedAngle(value) : value];
+          }));
+          changeRange({ ...range, ...next });
+        } else {
+          const value = SkyScene.clamp(edits[key], ...SkyScene.ranges[key].slice(0, 2));
+          if (value !== node.properties[key]) change(key, value);
+        }
+      },
+      cancel() {
+        if (type === "camera") setPlayerView(originalPlayerView);
+        else if (key.startsWith("path")) editPath(properties.auroraPath, index);
+        else if (key.startsWith("range")) changeRange(properties[rangeKeys[type]]);
+        else if (node.properties[key] !== properties[key]) change(key, properties[key]);
+      }
+    };
+  }
+
+  function beginViewportTransform(x, y) {
     const point = sceneTools.pathDrag(x, y);
     if (point) {
       const { index, update } = point;
@@ -1608,9 +1650,6 @@
         },
         cancel: () => editPath(original, index)
       };
-    }
-    if (selectedObject?.type === "group" && sceneTools.tool === "move") {
-      return beginGroupDrag(selectedObject, x, y, view.fov / Math.max(1, canvas.clientHeight));
     }
     const movePlanet = sceneTools.planetDrag(x, y);
     if (!movePlanet) return null;
@@ -1639,7 +1678,7 @@
       if (!event.isPrimary || (event.button !== 0 && (!editing || ![1, 2].includes(event.button)))) return;
       event.preventDefault();
       const transform = editing && event.button === 0 && !event.shiftKey
-        ? beginViewportTransform(event.clientX, event.clientY, readView()) : null;
+        ? beginViewportTransform(event.clientX, event.clientY) : null;
       drag = {
         id: event.pointerId, x: event.clientX, y: event.clientY, pan: event.button === 1,
         click: editing && event.button === 0 && !event.shiftKey && !transform?.selectsPoint,
