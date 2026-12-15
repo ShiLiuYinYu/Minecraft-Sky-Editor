@@ -17,7 +17,7 @@
   const defaultAltitude = 10;
   const noiseTypes = Object.freeze({ signed: "有符号噪声", legacy: "旧版正弦波" });
   const baseTypes = Object.freeze({ sphere: "天空球面", plane: "等高平面" });
-  const isPlane = settings => settings?.auroraBase === "plane";
+  const { isPlane, planePoint, planeDirection, planePath } = SkyAuroraPath;
   const planeHeight = settings => 32 * settings.verticalStretch;
   const planeWaveScale = 0.30;
   const planeHarmonics = [
@@ -28,7 +28,6 @@
   const planeSamples = 18;
   const maxPlaneSteps = 64;
   const planeStepScale = 6;
-  const planePaths = new WeakMap();
   const parameters = {
     Orientation: "vec4", PatternScale: "vec2", OverheadNorth: "vec2",
     RangeAxis: "vec3", RangeNorth: "vec3", RangeEast: "vec3",
@@ -42,30 +41,6 @@
     const excursion = 10.65 * settings.wave + 2.5 * (settings.ribbons - 1);
     const { DEG } = SkyRange;
     return [-excursion * DEG, (defaultHeight * settings.verticalStretch + excursion) * DEG];
-  }
-
-  function planePoint(direction, settings) {
-    const angles = SkyRange.angles(direction);
-    const radius = settings.auroraPlaneRadius * (90 - angles.pitch) / 180;
-    const [x, , z] = SkyRange.position(angles.yaw * SkyRange.DEG, 0, radius);
-    return [x, settings.auroraBaseHeight, z];
-  }
-
-  function planeDirection(x, z, radius) {
-    const distance = SkyRange.clamp(Math.hypot(x, z) / radius, 0, 1) * Math.PI;
-    return SkyRange.position(Math.atan2(x, -z), Math.PI / 2 - distance);
-  }
-
-  function planePath(settings) {
-    if (planePaths.has(settings)) return planePaths.get(settings);
-    const { samples, segments, length } = SkyAuroraPath.geometry(settings.auroraPath);
-    const points = new Map(samples.map(sample => [sample, planePoint(sample, settings)]));
-    const path = { samples: [...points.values()], length,
-      segments: segments.map(({ a, b, start }, index) => ({
-        a: points.get(a), b: points.get(b), start, end: segments[index + 1]?.start ?? length
-      })) };
-    planePaths.set(settings, path);
-    return path;
   }
 
   const planeWaveHeight = settings => planeHeight(settings) * settings.wave * planeWaveScale;
@@ -133,7 +108,7 @@
       travel => planeBaseOffset(settings, travel / span, 0, seconds));
   }
 
-  function values(settings, path, plane) {
+  function values(settings, path, plane, seconds = 0) {
     const gradient = settings.gradient.map(({ at, color }) => [
       ...[1, 3, 5].map(offset => parseInt(color.slice(offset, offset + 2), 16) / 255), at / 100
     ]);
@@ -148,9 +123,13 @@
     };
     if (plane) config.Plane = [settings.auroraBaseHeight, settings.auroraPlaneRadius, planeHeight(settings)];
     if (path) {
-      const { segments, length } = plane ? planePath(settings) : SkyAuroraPath.geometry(settings.auroraPath);
+      const { segments, length } = SkyAuroraMotion.path(settings, seconds);
       return {
         ...config,
+        NoiseType: settings.noiseType === "signed" ? 0 : 1,
+        FlowMode: settings.flowMode === "river" ? 2 : settings.flowMode === "current" ? 1 : 0,
+        Current: [settings.currentSpeed * (settings.reverseFlow ? -1 : 1), settings.strandSpeed, settings.lag, settings.variation],
+        Surge: [settings.surge, settings.peaks, settings.turbulence],
         PatternScale: [Math.max(length / 2, 0.001), defaultHeight * DEG * settings.verticalStretch],
         PathCount: segments.length,
         ...(plane ? {} : { PathLimits: pathLimits(settings) }),
@@ -210,6 +189,7 @@
     if (!path) return plane ? { ...parameters, Plane: "vec3" } : parameters;
     const { PatternScale, Texture, CurtainDensity, Light, Layers, Gradient } = parameters;
     return { PatternScale, Texture, CurtainDensity, Light, Layers, Gradient, PathCount: "int",
+      NoiseType: "int", FlowMode: "int", Current: "vec4", Surge: "vec3",
       PathPoints: `vec4[${segmentCount + 1}]`, ...(plane ? { Plane: "vec3" } : { PathLimits: "vec2" }) };
   }
 
@@ -362,12 +342,13 @@ vec3 aurora(vec3 direction, vec3 eye) {
 
   function fragment(settings, path = Boolean(settings?.auroraPath && !settings.auroraRange), plane = isPlane(settings)) {
     const config = settings && values(settings, path, plane);
+    const moving = path && SkyAuroraMotion.plan(settings);
     const literal = number => number.toFixed(8);
     const vector = parts => `vec${parts.length}(${parts.map(literal).join(", ")})`;
     const declarations = Object.entries(parameterTypes(path, plane, config?.PathCount)).map(([name, type]) => {
       const [base, count] = type.split("[");
       const declaration = `${base} ${name}${count ? "[" + count : ""}`;
-      if (!config) return `uniform ${declaration};`;
+      if (!config || (moving && (name === "PathPoints" || name === "PatternScale"))) return `uniform ${declaration};`;
       const value = count ? `${type}(${config[name].map(vector).join(", ")})`
         : type === "int" ? config[name] : type === "float" ? literal(config[name]) : vector(config[name]);
       return `const ${declaration} = ${value};`;
@@ -378,6 +359,7 @@ vec3 aurora(vec3 direction, vec3 eye) {
     return `
 ${declarations}
 uniform float AuroraTime;
+${path && (!settings || config.FlowMode !== 0) ? "uniform float FlowTime;" : ""}
 
 const float TAU = 6.28318530718;
 
@@ -462,6 +444,38 @@ float legacyStreakLight(float u, int group, int layer) {
     return 0.77 + 0.56 * min(1.0, highlight);
 }
 
+${path ? `
+// Integrate the varying velocity. Multiplying elapsed time by an oscillating
+// speed would eventually cause the current to reverse and accelerate.
+float travelAt(float time) {
+    return Current.x * (time + Current.w * sin(time * 0.83) / 0.83);
+}
+
+float pathLight(float u, float rise, float variation, int layer) {
+    if (FlowMode == 0 && NoiseType == 1) return legacyStreakLight(u, 0, layer);
+    float distance = 0.0;
+    ${!settings || config.FlowMode !== 0 ? "if (FlowMode != 0) distance = travelAt(FlowTime - rise * Current.z);" : ""}
+    float seed = variation * 2.13 + 5.73;
+    float q = u - distance;
+    float phase = FlowMode == 0 ? AuroraTime * 0.16 : 0.0;
+    float bend = 0.0;
+    if (NoiseType == 0 && FlowMode != 0) {
+        bend = Surge.z * 0.055 * foldedNoise(vec2(q * 5.0, seed + rise * 0.7), 0.23);
+    }
+    float fine = (u - distance * Current.y + bend * 0.35) * Texture.y;
+    float strands = 1.0;
+    if (Texture.y > 0.0) {
+        float detail = NoiseType == 0 ? foldedNoise(vec2(fine * 4.0, seed + rise * 0.45), phase)
+                                       : sin(TAU * fine + seed);
+        strands = 0.62 + 0.7 * smoothstep(-0.6, 0.8, detail);
+    }
+    float wave = (q + bend) * Surge.y;
+    float crest = pow(max(0.0, 0.5 + 0.5 * cos(TAU * wave + variation * 0.4)), 3.0);
+    float pulse = FlowMode == 2 ? mix(1.0, 0.34 + 1.85 * crest, Surge.x) : 1.0;
+    return strands * pulse;
+}
+` : ""}
+
 float legacyHeight(float u, float elevation, float layerOffset, float variation) {
     float angle = TAU * (0.5 + (u - 0.5) * CurtainDensity);
     float fold = 6.7 * sin(angle + AuroraTime * 0.48 + variation)
@@ -507,7 +521,8 @@ ${path ? "" : `
             float wave = cos(TAU * Texture.z * u + bend - AuroraTime * 0.55 + variation * 1.28);
             gaps -= Texture.w * smoothstep(0.15, 0.90, wave);
         }
-        alpha *= (layer == 0 ? 0.74 : 0.49) * legacyStreakLight(u, group, layer) * flow * gaps;
+        alpha *= (layer == 0 ? 0.74 : 0.49) * ${path ? "pathLight(u, rise, variation, layer)" : "legacyStreakLight(u, group, layer)"} * flow * gaps;
+        ${path ? "alpha = min(1.0, alpha);" : ""}
         light = mix(light, colorAtHeight(rise), alpha);
     }
     return light;
@@ -837,15 +852,17 @@ vec3 aurora(vec3 direction) {
         location: gl.getUniformLocation(program, count ? name + "[0]" : name) };
     });
     const timeUniform = gl.getUniformLocation(program, "AuroraTime");
+    const flowUniform = path && gl.getUniformLocation(program, "FlowTime");
     return {
-      settings(settings) {
-        const config = values(settings, path, plane);
+      settings(settings, seconds) {
+        const config = values(settings, path, plane, seconds);
         for (const { name, setter, array, location } of bindings) {
           gl[setter](location, array ? config[name].flat() : config[name]);
         }
       },
-      time(seconds) {
+      time(seconds, animationSeconds) {
         gl.uniform1f(timeUniform, seconds);
+        if (flowUniform) gl.uniform1f(flowUniform, animationSeconds);
       }
     };
   }

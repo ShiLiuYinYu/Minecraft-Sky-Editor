@@ -162,6 +162,11 @@ svg { width: 16px; height: 16px; display: block; }
   color: #ffdcab; background: #2b211a; font: 11px var(--code); box-shadow: 0 0 0 2px #11191caa;
 }
 .path-handles .active { color: #251b13; background: #ffca78; }
+.path-handles .locked { border-radius: 4px; }
+.path-handles .moving::after {
+  content: ""; position: absolute; width: 6px; height: 6px; border-radius: 50%;
+  translate: var(--live-x) var(--live-y); background: #65edd6; box-shadow: 0 0 0 1px #102926;
+}
 .surface.scene-editing canvas.editing-path { cursor: crosshair; }
 .surface.scene-editing canvas.editing-path:active { cursor: grabbing; }
 .path-fields, .path-actions { display: flex; gap: 6px; }

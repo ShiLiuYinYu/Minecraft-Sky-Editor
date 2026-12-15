@@ -245,6 +245,8 @@
       const pathIndex = readPathIndex();
       const visible = point => point && point[0] >= 0 && point[0] <= width && point[1] >= 0 && point[1] <= height;
       const points = tool === "path" ? frame?.pathPoints(selected.id) ?? [] : [];
+      const moving = points.length && SkyAuroraMotion.plan(selected.properties);
+      const live = moving && frame.pathPoints(selected.id, true);
       pathHandles.hidden = points.length === 0;
       if (pathHandles.childElementCount !== points.length) {
         pathHandles.replaceChildren(...points.map((_, i) => {
@@ -258,7 +260,16 @@
         marker.hidden = !visible(point);
         if (marker.hidden) return;
         marker.style.left = point[0] + "px";
-        marker.style.top = point[1] + "px";
+        // Leave the centre of each ellipse clear for the live position.
+        const offset = moving ? (point[1] > height - 30 ? -20 : 20) : 0;
+        marker.style.top = point[1] + offset + "px";
+        marker.dataset.offset = offset;
+        marker.classList.toggle("locked", Boolean(moving && selected.properties.auroraPath[i].locked));
+        marker.classList.toggle("moving", Boolean(moving && visible(live[i])));
+        if (moving && visible(live[i])) {
+          marker.style.setProperty("--live-x", live[i][0] - point[0] + "px");
+          marker.style.setProperty("--live-y", live[i][1] - point[1] - offset + "px");
+        }
         marker.classList.toggle("active", i === pathIndex);
       });
       geometry = controls.length && frame ? frame.gizmo(selected,
@@ -299,7 +310,8 @@
         let best = 12;
         points.forEach((point, i) => {
           if (!point || pathHandles.children[i]?.hidden) return;
-          const distance = Math.hypot(clientX - left - point[0], clientY - top - point[1]);
+          const dx = clientX - left - point[0], dy = clientY - top - point[1];
+          const distance = Math.min(Math.hypot(dx, dy), Math.hypot(dx, dy - Number(pathHandles.children[i].dataset.offset)));
           if (distance < best || (distance === best && i === readPathIndex())) {
             best = distance;
             index = i;

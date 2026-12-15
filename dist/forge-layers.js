@@ -213,7 +213,120 @@ final class StarfieldLayer implements SkyLayer {
 `;
   }
 
-  function aurora(packageName) {
+  // Export the rest spline and its local bases once. Keep the evaluator in
+  // sync with aurora-motion.js, including signed 32-bit hash overflow.
+  function auroraMotion(packageName, layers) {
+    const row = values => "{" + values.join(", ") + "}";
+    const factories = layers.map(({ properties }, index) => {
+      const { mode, plane, samples, anchors } = SkyAuroraMotion.plan(properties);
+      const radius = plane ? properties.auroraPlaneRadius : 0;
+      const height = 30 * SkyRange.DEG * properties.verticalStretch;
+      return `
+    static AuroraMotion path${index}() {
+        return new AuroraMotion("${mode}", ${radius}, ${height}, new double[][] {
+            ${samples.map(row).join(",\n            ")}
+        }, new Anchor[] {
+            ${anchors.map(({ s, seed, speed, follow, x, y }) =>
+              `new Anchor(${s}, ${seed}, ${speed}, ${follow}, new double[]${row(x)}, new double[]${row(y)})`).join(",\n            ")}
+        });
+    }
+`;
+    });
+    return `package ${packageName};
+
+import net.minecraft.client.renderer.ShaderInstance;
+
+final class AuroraMotion {
+    private static final int STEPS = ${SkyAuroraPath.subdivisions};
+    private record Anchor(double s, int seed, double speed, double follow, double[] x, double[] y) {}
+    private final String mode;
+    private final double radius, height;
+    private final double[][] rest, shifts, points;
+    private final Anchor[] anchors;
+    private final String[] names;
+
+    private AuroraMotion(String mode, double radius, double height, double[][] rest, Anchor[] anchors) {
+        this.mode = mode;
+        this.radius = radius;
+        this.height = height;
+        this.rest = rest;
+        this.anchors = anchors;
+        shifts = new double[anchors.length][3];
+        points = new double[rest.length][3];
+        names = new String[rest.length];
+        for (int i = 0; i < rest.length; i++) names[i] = "PathPoints[" + i + "]";
+    }
+
+    private static double smooth(double t) {
+        return t * t * (3 - 2 * t);
+    }
+
+    private static double lattice(int i, int seed) {
+        int n = i * 0x9e3779b1 ^ seed * 0x85ebca77;
+        n = (n ^ (n >>> 16)) * 0x7feb352d;
+        n = (n ^ (n >>> 15)) * 0x846ca68b;
+        return Integer.toUnsignedLong(n ^ (n >>> 16)) / 2147483648.0 - 1;
+    }
+
+    private static double noise(double t, int seed) {
+        int i = (int) Math.floor(t);
+        double a = lattice(i, seed);
+        return a + (lattice(i + 1, seed) - a) * smooth(t - i);
+    }
+
+    private double component(Anchor a, int i, int channel, double seconds) {
+        int seed = a.seed + channel * 10007;
+        double t = seconds * a.speed;
+        double local = noise(t * 0.17, seed + 31 * i + 11);
+        if (mode.equals("free")) return local;
+        double wave = Math.sin(6.28318530718 * (1.35 * a.s - t * 0.064 + seed * 0.037));
+        double shared = mode.equals("wave") ? wave : 0.6 * noise(a.s * 1.7 - t * 0.068, seed + 23) + 0.4 * wave;
+        return local + a.follow * (shared - local);
+    }
+
+    private static double length(double x, double y, double z) {
+        return Math.sqrt(x * x + y * y + z * z);
+    }
+
+    private void project(double[] p) {
+        if (radius > 0) return;
+        double size = length(p[0], p[1], p[2]);
+        for (int j = 0; j < 3; j++) p[j] /= size;
+    }
+
+    void update(ShaderInstance shader, double seconds) {
+        for (int i = 0; i < anchors.length; i++) {
+            Anchor a = anchors[i];
+            double x = component(a, i, 0, seconds), y = component(a, i, 1, seconds);
+            double d = Math.max(1, Math.hypot(x, y));
+            double[] origin = rest[i * STEPS], shift = shifts[i];
+            for (int j = 0; j < 3; j++) shift[j] = origin[j] + (x * a.x[j] + y * a.y[j]) / d;
+            project(shift);
+            for (int j = 0; j < 3; j++) shift[j] -= origin[j];
+        }
+        double total = 0;
+        for (int i = 0; i < rest.length; i++) {
+            int k = Math.min(i / STEPS, anchors.length - 2);
+            double t = smooth((double) i / STEPS - k);
+            double[] p = points[i];
+            for (int j = 0; j < 3; j++) {
+                p[j] = rest[i][j] + (1 - t) * shifts[k][j] + t * shifts[k + 1][j];
+            }
+            project(p);
+            if (i > 0) {
+                double[] a = points[i - 1];
+                double chord = length(p[0] - a[0], p[1] - a[1], p[2] - a[2]);
+                total += radius > 0 ? chord * Math.PI / radius : 2 * Math.asin(Math.min(1, chord / 2));
+            }
+            shader.safeGetUniform(names[i]).set((float) p[0], (float) p[1], (float) p[2], (float) total);
+        }
+        shader.safeGetUniform("PatternScale").set((float) Math.max(0.001, total / 2), (float) height);
+    }
+${factories.join("")}}
+`;
+  }
+
+  function aurora(packageName, moving) {
     return `package ${packageName};
 
 import com.mojang.blaze3d.platform.GlStateManager;
@@ -235,12 +348,14 @@ final class AuroraLayer implements SkyLayer {
     private final ResourceLocation shaderId;
     private final boolean enabled;
     private final double speed;
+    ${moving ? "private final AuroraMotion motion;" : ""}
     private ShaderInstance shader;
 
-    AuroraLayer(String shaderId, boolean enabled, double speed) {
+    AuroraLayer(String shaderId, boolean enabled, double speed${moving ? ", AuroraMotion motion" : ""}) {
         this.shaderId = Objects.requireNonNull(ResourceLocation.tryParse(shaderId));
         this.enabled = enabled;
         this.speed = speed;
+        ${moving ? "this.motion = motion;" : ""}
     }
 
     void registerShader(RegisterShadersEvent event) throws IOException {
@@ -257,6 +372,8 @@ final class AuroraLayer implements SkyLayer {
 
         activeShader.safeGetUniform("AuroraView").set(view);
         activeShader.safeGetUniform("AuroraTime").set((float) (time.animationSeconds() * speed));
+        activeShader.safeGetUniform("FlowTime").set((float) time.animationSeconds());
+        ${moving ? "if (motion != null) motion.update(activeShader, time.animationSeconds());" : ""}
         activeShader.safeGetUniform("LayerOpacity").set(opacity);
         RenderSystem.setShader(() -> activeShader);
         RenderSystem.blendFuncSeparate(GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ONE,
@@ -569,5 +686,5 @@ final class SkyMesh {
   }
 
   globalThis.ForgeSkyLayers = Object.freeze({ gradient, vanillaBackground, stars, aurora, planet, constellation, constellationInstance,
-    mesh, region });
+    mesh, region, auroraMotion });
 })();

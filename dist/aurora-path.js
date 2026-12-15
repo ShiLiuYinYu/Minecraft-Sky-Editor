@@ -11,6 +11,24 @@
   const direction = ({ yaw, pitch }) => position(yaw * DEG, pitch * DEG);
   const minimumDot = Math.cos(0.25 * DEG);
   const cache = new WeakMap();
+  const motionModes = Object.freeze({ fixed: "固定", free: "自由游动", wave: "波浪传递", river: "河道改道" });
+  const flowModes = Object.freeze({ natural: "自然变化", current: "定向流动", river: "河流奔涌" });
+  const motionDefaults = { driftX: 6, driftY: 9, driftSpeed: 1, driftSeed: 42, driftFollow: 0.75 };
+  const motionRanges = { driftX: [0, 45, 0.1], driftY: [0, 45, 0.1], driftSpeed: [0, 5, 0.01],
+    driftSeed: [0, 9999, 1], driftFollow: [0, 1, 0.01] };
+  const defaults = Object.freeze({ ...motionDefaults, motionMode: "fixed", flowMode: "natural", reverseFlow: false,
+    currentSpeed: 0.12, surge: 0.75, peaks: 3, turbulence: 0.35, strandSpeed: 1.6, lag: 0.25, variation: 0.3 });
+  const ranges = Object.freeze({ ...motionRanges, currentSpeed: [0, 0.5, 0.01], surge: [0, 1, 0.01],
+    peaks: [1, 12, 1], turbulence: [0, 1, 0.01], strandSpeed: [0.25, 3, 0.01], lag: [0, 1, 0.01], variation: [0, 1, 0.01] });
+
+  function overrides(input) {
+    const result = {};
+    for (const [key, [min, max, step]] of Object.entries(motionRanges)) {
+      const value = input?.[key];
+      if (Number.isFinite(value)) result[key] = +clamp(Math.round(value / step) * step, min, max).toFixed(2);
+    }
+    return result;
+  }
 
   function normalize(input, fallback = initial.map(([yaw, pitch]) => ({ yaw, pitch }))) {
     const points = [];
@@ -20,6 +38,9 @@
         const yaw = point.yaw >= -180 && point.yaw < 180 ? point.yaw : wrap(point.yaw + 180, 360) - 180;
         const next = { yaw, pitch: clamp(point.pitch, -90, 90) };
         if (points.length && dot(direction(points.at(-1)), direction(next)) > minimumDot) continue;
+        if (point.locked === true) next.locked = true;
+        const motion = overrides(point.motion);
+        if (Object.keys(motion).length) next.motion = motion;
         points.push(next);
         if (points.length === maxPoints) break;
       }
@@ -95,6 +116,32 @@
     return path;
   }
 
+  const isPlane = settings => settings?.auroraBase === "plane";
+  const planePaths = new WeakMap();
+  function planePoint(direction, settings) {
+    const angles = SkyRange.angles(direction);
+    const radius = settings.auroraPlaneRadius * (90 - angles.pitch) / 180;
+    const [x, , z] = SkyRange.position(angles.yaw * SkyRange.DEG, 0, radius);
+    return [x, settings.auroraBaseHeight, z];
+  }
+
+  function planeDirection(x, z, radius) {
+    const distance = SkyRange.clamp(Math.hypot(x, z) / radius, 0, 1) * Math.PI;
+    return SkyRange.position(Math.atan2(x, -z), Math.PI / 2 - distance);
+  }
+
+  function planePath(settings) {
+    if (planePaths.has(settings)) return planePaths.get(settings);
+    const { samples, segments, length } = geometry(settings.auroraPath);
+    const points = new Map(samples.map(sample => [sample, planePoint(sample, settings)]));
+    const path = { samples: [...points.values()], length,
+      segments: segments.map(({ a, b, start }, index) => ({
+        a: points.get(a), b: points.get(b), start, end: segments[index + 1]?.start ?? length
+      })) };
+    planePaths.set(settings, path);
+    return path;
+  }
+
   function contains(path, ray, [lower, upper], eye, baseOffset) {
     const horizontal = Math.hypot(ray[0], ray[2]);
     if (horizontal <= 1e-7) return false;
@@ -120,5 +167,6 @@
     return false;
   }
 
-  globalThis.SkyAuroraPath = Object.freeze({ normalize, direction, geometry, midpoint, contains, minPoints, maxPoints, maxSegments, edgeWidth });
+  globalThis.SkyAuroraPath = Object.freeze({ normalize, direction, geometry, midpoint, contains, minPoints, maxPoints,
+    maxSegments, subdivisions, edgeWidth, defaults, ranges, motionModes, flowModes, isPlane, planePoint, planeDirection, planePath });
 })();

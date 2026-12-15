@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const version = 9;
+  const version = 10;
   const daylightFields = ["followSky", "displayPeriod", "sunriseOffset"];
   const curtainFields = [...daylightFields, "aurora", "gradient", "lowerSoftness", "upperSoftness", "curtainDensity", "streakDensity",
     "gapDensity", "gapDepth", "opacity", "ribbons", "verticalStretch", "wave", "speed",
@@ -10,13 +10,13 @@
     sky: ["dayZenith", "dayHorizon", "dayNadir", "zenith", "horizon", "nadir", "vanillaClouds", "vanillaCelestials"],
     stars: [...daylightFields, "stars", "starColor", "count", "brightness", "size", "twinkle", "seed", "starRange"],
     aurora: [...curtainFields, "noiseType", "auroraCount", "horizontalStretch", "auroraRange"],
-    "sine-aurora": [...curtainFields, "auroraPath"],
+    "sine-aurora": [...curtainFields, "auroraPath", "noiseType", ...Object.keys(SkyAuroraPath.defaults)],
     planet: [...daylightFields, "planet", "planetTexture", "planetTextureScale", "planetRange"],
     constellation: [...daylightFields, "constellation", "constellationRange", "constellationStars", "constellationLinks"]
   };
   const cameraDefaults = { yaw: 0, pitch: 17, fov: 52 };
   const cameraRanges = { yaw: [0, 359, 1], pitch: [-89, 89, 1], fov: [24, 95, 0.5] };
-  const objectTypes = Object.freeze({ aurora: "极光", "sine-aurora": "正弦极光", planet: "行星", constellation: "星座" });
+  const objectTypes = Object.freeze({ aurora: "极光", "sine-aurora": "曲线极光", planet: "行星", constellation: "星座" });
   const names = { ...objectTypes, group: "组" };
   const objectId = /^(aurora|sine-aurora|planet|constellation|group)-([1-9]\d{0,14})$/;
   const rangeKeys = Object.freeze({ aurora: "auroraRange", stars: "starRange", planet: "planetRange", constellation: "constellationRange" });
@@ -58,7 +58,9 @@
     const displayPeriod = !saved && !legacySettings ? SkyDaylight.defaultDisplayPeriod : null;
     const layer = (id, type, name, node = savedObjects.get(id)) => ({
       id, type, name: displayName(node?.name, name), previewVisible: node?.previewVisible !== false,
-      properties: propertiesFor(type, SkyScene.normalize({ displayPeriod, ...legacySettings, ...node?.properties }))
+      properties: propertiesFor(type, SkyScene.normalize({ displayPeriod, ...legacySettings, ...node?.properties,
+        ...(type === "sine-aurora" && saved.version < 10
+          ? { noiseType: "legacy", motionMode: "fixed", flowMode: "natural" } : {}) }))
     });
     const sky = layer("sky-1", "sky", "天空罩");
     const stars = layer("stars-1", "stars", "星空");
@@ -89,7 +91,9 @@
             for (const member of objects(node)) restoreNode(member, members, false);
             siblings.push({ id, type, name: displayName(node.name, name), children: members });
           } else {
-            siblings.push(layer(id, type, name, node));
+            const restored = layer(id, type, name, node);
+            if (type === "sine-aurora" && restored.name === "正弦极光 " + number) restored.name = name;
+            siblings.push(restored);
           }
         }
         seen.add(id);

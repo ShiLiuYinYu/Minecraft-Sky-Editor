@@ -129,7 +129,7 @@
         ] }
       ]
     },
-    "sine-aurora": { title: "正弦极光", enable: "aurora" },
+    "sine-aurora": { title: SkySceneDocument.objectTypes["sine-aurora"], enable: "aurora" },
     stars: {
       title: "星星渲染", enable: "stars",
       colors: [["starColor", "星光颜色"]],
@@ -184,7 +184,12 @@
     heading.id = "object-presets-title";
     section.setAttribute("aria-labelledby", heading.id);
     const list = element("div", "preset-list");
-    const entries = SkyScene.presets.map(({ name, settings }, index) => {
+    const presets = node.type === "sine-aurora" ? [
+      ...SkyScene.presets.map(({ name, settings }) => ({ name, settings: { ...settings, noiseType: "legacy" } })),
+      { name: "星河奔涌", settings: { motionMode: "river", flowMode: "river", noiseType: "signed",
+        wave: 0.32, gapDepth: 0.22, speed: 0.45, ribbons: 2 } }
+    ] : SkyScene.presets;
+    const entries = presets.map(({ name, settings }, index) => {
       const properties = presetProperties(node.type, SkyScene.normalize(settings));
       const button = element("button", "preset");
       button.type = "button";
@@ -347,7 +352,7 @@
 
   function movePathPoint(index, angles) {
     const points = selectedObject.properties.auroraPath.slice();
-    points[index] = { yaw: Number(angles.yaw.toFixed(2)), pitch: Number(angles.pitch.toFixed(2)) };
+    points[index] = { ...points[index], yaw: Number(angles.yaw.toFixed(2)), pitch: Number(angles.pitch.toFixed(2)) };
     editPath(points, index);
   }
 
@@ -355,6 +360,98 @@
     const points = selectedObject.properties.auroraPath;
     if (points.length <= SkyAuroraPath.minPoints) return;
     editPath(points.filter((_, i) => i !== pathIndex), Math.min(pathIndex, points.length - 2));
+  }
+
+  function choice(node, key, label, options) {
+    const field = element("label", "number-field", label);
+    const select = element("select");
+    for (const [value, text] of Object.entries(options)) select.add(new Option(text, value));
+    const refresh = () => { select.value = node.properties[key]; };
+    sliderUpdates.set(key, refresh);
+    select.addEventListener("change", () => change(key, select.value));
+    refresh();
+    field.append(select);
+    return field;
+  }
+
+  function motionControls(node) {
+    const details = element("details", "control-section");
+    const fields = element("div", "controls section-fields");
+    const active = element("div", "controls");
+    const sliders = [["driftX", "横向半径", degrees], ["driftY", "纵向半径", degrees],
+      ["driftSpeed", "游动速度"], ["driftFollow", "相邻关联", percent], ["driftSeed", "游动种子"]];
+    const point = () => node.properties.auroraPath[pathIndex];
+    function edit(changes) {
+      const points = node.properties.auroraPath.slice();
+      points[pathIndex] = { ...point(), ...changes };
+      editPath(points, pathIndex);
+    }
+    const lock = element("button", "button subtle");
+    const custom = element("button", "button subtle");
+    const randomize = element("button", "button subtle", "随机化未锁定点的活动范围");
+    for (const button of [lock, custom, randomize]) button.type = "button";
+    lock.addEventListener("click", () => edit({ locked: !point().locked }));
+    custom.addEventListener("click", () => edit({ motion: point().motion ? undefined :
+      Object.fromEntries(sliders.map(([key]) => [key, node.properties[key]])) }));
+    randomize.addEventListener("click", () => {
+      const randomRadius = key => node.properties[key] * (0.35 + 0.65 * Math.random());
+      editPath(node.properties.auroraPath.map(p => p.locked ? p : { ...p, motion: { ...p.motion,
+        driftX: randomRadius("driftX"), driftY: randomRadius("driftY") } }), pathIndex);
+    });
+    const globalFields = sliders.map(s => slider(s));
+    const local = element("div", "controls");
+    for (const [key, title, unit] of sliders) {
+      const id = "point-" + key;
+      local.append(slider([id, "单点" + title, unit], { [id]: SkyScene.ranges[key] },
+        () => point().motion?.[key] ?? node.properties[key],
+        (_, value) => edit({ motion: { ...point().motion, [key]: value } })));
+    }
+    function refresh() {
+      active.hidden = node.properties.motionMode === "fixed";
+      const follow = sliders.findIndex(([key]) => key === "driftFollow");
+      globalFields[follow].hidden = local.children[follow].hidden = node.properties.motionMode === "free";
+      lock.textContent = (point().locked ? "解锁" : "锁定") + "控制点 " + (pathIndex + 1);
+      custom.textContent = point().motion ? "恢复此点为全局设置" : "单独设置此点";
+      custom.hidden = Boolean(point().locked);
+      local.hidden = !point().motion || Boolean(point().locked);
+    }
+    sliderUpdates.set("motionControls", refresh);
+    refresh();
+    active.append(...globalFields, randomize,
+      element("p", "help", "在「光幕轴线」或视口选择控制点。青色椭圆显示实际范围，点距较小时自动缩小。平面模式将角度按平面半径换算。"),
+      lock, custom, local);
+    fields.append(choice(node, "motionMode", "游动模式", SkyAuroraPath.motionModes), active);
+    details.append(element("summary", "", "控制点游动"), fields);
+    details.open = node.properties.motionMode !== "fixed";
+    return details;
+  }
+
+  function flowControls(node) {
+    const details = element("details", "control-section");
+    const fields = element("div", "controls section-fields");
+    const current = element("div", "controls");
+    const river = element("div", "controls");
+    const reverse = element("button", "button subtle");
+    reverse.type = "button";
+    reverse.addEventListener("click", () => change("reverseFlow", !node.properties.reverseFlow));
+    const turbulence = slider(["turbulence", "湍流强度", percent]);
+    current.append(reverse, slider(["currentSpeed", "主流速度", percent]),
+      element("p", "help", "主流速度为每秒走过的路径比例。正向按控制点编号递增。"),
+      slider(["strandSpeed", "细流速度倍率"]), slider(["lag", "纵向滞后", "秒"]),
+      slider(["variation", "流速变化", percent]), turbulence, river);
+    river.append(slider(["surge", "奔涌强度", percent]), slider(["peaks", "浪峰密度"]));
+    function refresh() {
+      current.hidden = node.properties.flowMode === "natural";
+      river.hidden = node.properties.flowMode !== "river";
+      turbulence.hidden = node.properties.noiseType !== "signed";
+      reverse.textContent = node.properties.reverseFlow ? "方向 · 反向" : "方向 · 正向";
+    }
+    sliderUpdates.set("flowControls", refresh);
+    refresh();
+    fields.append(choice(node, "flowMode", "流动模式", SkyAuroraPath.flowModes), current);
+    details.append(element("summary", "", "内部光流"), fields);
+    details.open = node.properties.flowMode !== "natural";
+    return details;
   }
 
   function pathControls(node) {
@@ -407,7 +504,7 @@
     }
     select.addEventListener("change", () => {
       pathIndex = Number(select.value);
-      refresh();
+      refreshSliders();
       redraw = true;
     });
     insert.addEventListener("click", () => {
@@ -429,7 +526,8 @@
   }
 
   function legacyPathButton(node) {
-    const button = element("button", "button subtle", "从范围新建正弦极光");
+    const title = groups["sine-aurora"].title;
+    const button = element("button", "button subtle", "从范围新建" + title);
     button.type = "button";
     function refresh() {
       button.hidden = node.properties.noiseType !== "legacy";
@@ -438,8 +536,8 @@
     button.addEventListener("click", () => {
       const auroraPath = SkyAurora.pathFromRange(node.properties);
       if (button.hidden || !auroraPath.length) return;
-      const duplicate = SkySceneDocument.addObject(scene, "sine-aurora", node.name + " · 正弦极光");
-      duplicate.properties = SkySceneDocument.propertiesFor(duplicate.type, { ...node.properties, auroraPath });
+      const duplicate = SkySceneDocument.addObject(scene, "sine-aurora", node.name + " · " + title);
+      duplicate.properties = SkySceneDocument.propertiesFor(duplicate.type, { ...duplicate.properties, ...node.properties, auroraPath });
       SkySceneDocument.moveObject(rendering, duplicate, node, "after");
       refreshHierarchy(duplicate);
       sceneTools.setTool("path");
@@ -1107,18 +1205,9 @@
     }
     if (SkyAurora.isType(type)) {
       const path = type === "sine-aurora";
-      if (path) controls.append(pathControls(node));
-      else {
-        const noiseLabel = element("label", "number-field", "噪声类型");
-        const noiseType = element("select");
-        for (const [value, label] of Object.entries(SkyAurora.noiseTypes)) noiseType.add(new Option(label, value));
-        noiseType.value = node.properties.noiseType;
-        const refresh = () => { noiseType.value = node.properties.noiseType; };
-        sliderUpdates.set("noiseType", refresh);
-        noiseType.addEventListener("change", () => change("noiseType", noiseType.value));
-        noiseLabel.append(noiseType);
-        controls.append(noiseLabel, legacyPathButton(node));
-      }
+      if (path) controls.append(pathControls(node), motionControls(node));
+      controls.append(choice(node, "noiseType", "噪声类型", SkyAurora.noiseTypes));
+      controls.append(path ? flowControls(node) : legacyPathButton(node));
       const base = element("details", "control-section");
       const baseFields = element("div", "controls section-fields");
       const baseLabel = element("label", "number-field", "底部模式");
@@ -1145,7 +1234,7 @@
         const sliders = path ? section.sliders.filter(([key]) => !["auroraCount", "horizontalStretch"].includes(key))
           : section.sliders;
         details.open = section.open;
-        fields.append(...sliders.map(field => slider(field)));
+        fields.append(...sliders.map(field => slider(path && field[0] === "speed" ? ["speed", "光幕速度"] : field)));
         details.append(element("summary", "", section.title), fields);
         controls.append(details);
       }
@@ -1473,6 +1562,7 @@
   let paused = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   let redraw = true;
   let seconds = 0;
+  let displayedSeconds = 0;
   let previousFrame;
   let lastPreviewDraw = -Infinity;
   let previewResizeTimer;
@@ -1653,7 +1743,7 @@
     const visiblePreviews = [...previews.values()].filter(preview => preview.visible && preview.renderer);
     const hasPreview = visiblePreviews.length > 0;
     const animated = hasPreview && !paused && layers.some(({ previewVisible, properties }) => properties.vanillaClouds ||
-      (previewVisible && ((properties.aurora && properties.opacity > 0 && properties.speed > 0)
+      (previewVisible && ((properties.aurora && properties.opacity > 0 && (properties.speed > 0 || SkyAuroraMotion.animated(properties)))
       || (properties.stars && properties.count > 0 && properties.brightness > 0 && properties.twinkle > 0))));
     if (animated && previousFrame !== undefined) {
       seconds += Math.min((now - previousFrame) / 1000, 0.1);
@@ -1669,6 +1759,7 @@
         playerAspect: Math.max(1, playerCanvas.clientWidth) / Math.max(1, playerCanvas.clientHeight)
       };
       const frameTime = { animationSeconds: seconds, daylight };
+      displayedSeconds = seconds;
       for (const preview of visiblePreviews) {
         const editing = preview.target === canvas;
         const frame = usePreview(preview, "draw", layers, editing ? sceneView : playerView, frameTime,
@@ -1787,7 +1878,7 @@
         let geometry = original;
         if (to) {
           geometry = key === "auroraPath" ? original.map(point =>
-            SkyRange.angles(SkyRange.rotate(SkyAuroraPath.direction(point), from, to), point.yaw))
+            ({ ...point, ...SkyRange.angles(SkyRange.rotate(SkyAuroraPath.direction(point), from, to), point.yaw) }))
             : SkyRange.reorient(original, from, to);
         }
         node.properties = { ...node.properties, [key]: geometry };
@@ -2040,6 +2131,8 @@
   });
   $("#pause").addEventListener("click", () => {
     paused = !paused;
+    // A GPU fence may still be holding back a pending animation frame.
+    if (paused) seconds = displayedSeconds;
     showPauseState();
   });
   axisView.addEventListener("change", () => {
@@ -2054,7 +2147,7 @@
     resetPlayerView();
     resetSceneView();
     rotationCenter.value = "player";
-    seconds = 0;
+    seconds = displayedSeconds = 0;
     showTerrain = true;
     $("#terrain").setAttribute("aria-pressed", "true");
     selectSceneObject(null);

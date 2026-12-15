@@ -4,6 +4,7 @@
   const MAX_STOPS = SkyAurora.maxStops;
   const stop = (at, color) => ({ at, color });
   const defaults = Object.freeze({
+    ...SkyAuroraPath.defaults,
     followSky: false, displayPeriod: null, sunriseOffset: SkyDaylight.defaultSunriseOffset,
     aurora: true, gradient: [stop(0, "#14e48f"), stop(32, "#199c9f"), stop(100, "#34489d")],
     noiseType: "signed", auroraPath: SkyAuroraPath.normalize(), auroraCount: 1,
@@ -32,6 +33,7 @@
   ];
 
   const ranges = Object.freeze({
+    ...SkyAuroraPath.ranges,
     auroraBaseHeight: [-96, 96, 1], auroraPlaneRadius: [48, 1920, 1],
     auroraCount: [1, 4, 1], lowerSoftness: [0, 1, 0.01], upperSoftness: [0, 1, 0.01],
     curtainDensity: [0.25, 4, 0.01], streakDensity: [0, 24, 1], gapDensity: [0, 24, 1], gapDepth: [0, 1, 0.01],
@@ -64,6 +66,10 @@
     const normalized = Object.fromEntries(Object.entries(defaults).map(([key, initial]) => {
       const value = settings[key];
       if (key === "gradient") return [key, normalizeGradient(settings)];
+      if (key === "motionMode" || key === "flowMode") {
+        const modes = key === "motionMode" ? SkyAuroraPath.motionModes : SkyAuroraPath.flowModes;
+        return [key, typeof value === "string" && Object.hasOwn(modes, value) ? value : initial];
+      }
       if (key === "noiseType") {
         return [key, typeof value === "string" && Object.hasOwn(SkyAurora.noiseTypes, value) ? value : initial];
       }
@@ -416,14 +422,22 @@
     mesh.line([0, -3, 0], [0, 0, 0], color, 0.8);
   }
 
-  function effectBounds(mesh, settings, layer) {
+  function effectBounds(mesh, settings, layer, seconds, editing) {
     const radius = SKY_RADIUS - 0.5;
     const plane = SkyAurora.isType(layer) && SkyAurora.isPlane(settings);
     if (layer === "sine-aurora") {
-      const { samples } = plane ? SkyAurora.planePath(settings) : SkyAuroraPath.geometry(settings.auroraPath);
+      const { samples } = SkyAuroraMotion.path(settings, seconds);
       const points = plane ? samples : samples.map(point => point.map(value => value * SKY_RADIUS));
       const color = rgb("#ffca78");
       for (let i = 1; i < points.length; i++) mesh.line(points[i - 1], points[i], color, 1);
+      const plan = editing && SkyAuroraMotion.plan(settings);
+      if (plan) plan.anchors.forEach((anchor, i) => {
+        const guide = rgb("#65edd6");
+        const project = p => plane ? p : p.map(v => v * SKY_RADIUS);
+        const center = points[i * SkyAuroraPath.subdivisions];
+        arc(mesh, 40, t => project(SkyAuroraMotion.offset(anchor, cos(t * TAU), sin(t * TAU), plane)), guide, 0.75);
+        mesh.line(project(anchor.origin), center, guide, 0.65);
+      });
       return;
     }
     if (layer === "sky") {
@@ -500,7 +514,7 @@
       if (type === "aurora") {
         areas.set(id, SkyAurora.regions(properties));
       } else if (type === "sine-aurora") {
-        paths.set(id, SkyAurora.isPlane(properties) ? SkyAurora.planePath(properties) : SkyAuroraPath.geometry(properties.auroraPath));
+        paths.set(id, SkyAuroraMotion.path(properties, animationSeconds));
       } else if (type === "planet") {
         areas.set(id, [SkyRange.region(properties.planetRange)]);
       }
@@ -614,9 +628,13 @@
       };
     }
 
-    function pathPoints(id) {
+    function pathPoints(id, live = false) {
       const properties = layers.find(layer => layer.id === id)?.properties;
-      return properties?.auroraPath.map(point => {
+      return properties?.auroraPath.map((point, i) => {
+        if (live) {
+          const p = paths.get(id).samples[i * SkyAuroraPath.subdivisions];
+          return projectLayer(SkyAurora.isPlane(properties) ? p : p.map(value => value * SKY_RADIUS), id);
+        }
         const direction = SkyAuroraPath.direction(point);
         return projectLayer(SkyAurora.isPlane(properties) ? SkyAurora.planePoint(direction, properties)
           : direction.map(value => value * SKY_RADIUS), id);
@@ -1046,11 +1064,11 @@
           const plane = SkyAurora.isPlane(properties);
           const effect = auroraEffect(type, plane);
           use(effect.shader, rotation, opacity);
-          if (effect.settings !== properties) {
-            effect.uniforms.settings(properties);
+          if (effect.settings !== properties || (type === "sine-aurora" && SkyAuroraMotion.plan(properties))) {
+            effect.uniforms.settings(properties, animationSeconds);
             effect.settings = properties;
           }
-          effect.uniforms.time(animationSeconds * properties.speed);
+          effect.uniforms.time(animationSeconds * properties.speed, animationSeconds);
           gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ZERO, gl.ONE);
           if (plane) gl.drawArrays(gl.TRIANGLES, 0, 3);
           else draw(skyMesh, skyBuffer);
@@ -1140,12 +1158,13 @@
       draw(gridMesh, gridBuffer, gl.LINES);
       if (showBounds || editPath) {
         const outlined = selection.filter(layer => layer.previewVisible !== false && (showBounds || layer.id === editPath));
-        if (outlined.length !== boundsProperties.length || outlined.some((layer, i) => layer.properties !== boundsProperties[i])) {
+        if (outlined.length !== boundsProperties.length || outlined.some((layer, i) =>
+          layer.properties !== boundsProperties[i] || (layer.type === "sine-aurora" && SkyAuroraMotion.plan(layer.properties)))) {
           const capacity = outlined.length * boundsCapacity;
           if (capacity * 7 > boundsMesh.data.length) boundsMesh = new Mesh(capacity);
           boundsMesh.length = 0;
-          boundsEnds = outlined.map(({ type, properties }) => {
-            effectBounds(boundsMesh, properties, type);
+          boundsEnds = outlined.map(({ id, type, properties }) => {
+            effectBounds(boundsMesh, properties, type, animationSeconds, id === editPath);
             return boundsMesh.length;
           });
           upload(boundsMesh, boundsBuffer, gl.DYNAMIC_DRAW);

@@ -9,7 +9,7 @@
     + "else enum extends final finally float for goto if implements import instanceof int interface long native new "
     + "package private protected public return short static strictfp super switch synchronized this throw throws transient "
     + "try void volatile while true false null var yield record sealed permits").split(" "));
-  const typeNames = new Set(("AuroraLayer PlanetLayer ConstellationLayer SkyGradientLayer VanillaSkyBackground StarfieldLayer SkyLayer SkyMesh SkyWorkshopMod "
+  const typeNames = new Set(("AuroraLayer AuroraMotion PlanetLayer ConstellationLayer SkyGradientLayer VanillaSkyBackground StarfieldLayer SkyLayer SkyMesh SkyWorkshopMod "
     + "BufferBuilder BufferUploader DefaultVertexFormat PoseStack Tesselator VertexFormat GlStateManager "
     + "RenderSystem Camera ClientLevel DimensionSpecialEffects GameRenderer ShaderInstance Matrix4f ResourceLocation "
     + "FogType LivingEntity MobEffects Dist RegisterDimensionSpecialEffectsEvent SubscribeEvent Mod Runnable Math "
@@ -255,6 +255,17 @@ interface SkyLayer {
   const json = value => JSON.stringify(value, null, 2) + "\n";
 
   function auroraShaders(values, shaderName) {
+    const plan = SkyAuroraMotion.plan(values);
+    const pathUniforms = [];
+    if (values.auroraPath && values.flowMode !== "natural") {
+      pathUniforms.push({ name: "FlowTime", type: "float", count: 1, values: [0] });
+    }
+    if (plan) {
+      pathUniforms.push({ name: "PatternScale", type: "float", count: 2, values: [1, 1] });
+      plan.samples.forEach((_, i) => pathUniforms.push({
+        name: `PathPoints[${i}]`, type: "float", count: 4, values: [0, 0, 0, 0]
+      }));
+    }
     const matrixUniform = name => ({ name, type: "matrix4x4", count: 16,
       values: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] });
     return {
@@ -263,7 +274,7 @@ interface SkyLayer {
         vertex: shaderName, fragment: shaderName, attributes: ["Position"], samplers: [],
         uniforms: ["ModelViewMat", "ProjMat", "AuroraView"].map(matrixUniform)
           .concat({ name: "AuroraTime", type: "float", count: 1, values: [0] },
-            { name: "LayerOpacity", type: "float", count: 1, values: [1] })
+            { name: "LayerOpacity", type: "float", count: 1, values: [1] }, pathUniforms)
       }),
       vsh: `#version 150
 in vec3 Position;
@@ -434,7 +445,9 @@ public final class SkyWorkshopMod {}
       const reference = SkyDaylight.referenceAngle(sunriseOffset);
       instances.push(`new SkyLayer.Entry(${source}, ${followSky}, SkyLayer.DisplayPeriod.${(displayPeriod ?? "all").toUpperCase()}, ${reference}F)`);
     };
-    if (hasAurora) files[java + "AuroraLayer.java"] = ForgeSkyLayers.aurora(packageName);
+    const moving = layers.filter(layer => layer.type === "sine-aurora" && SkyAuroraMotion.plan(layer.properties));
+    if (hasAurora) files[java + "AuroraLayer.java"] = ForgeSkyLayers.aurora(packageName, moving.length > 0);
+    if (moving.length) files[java + "AuroraMotion.java"] = ForgeSkyLayers.auroraMotion(packageName, moving);
     if (hasPlanet) files[java + "PlanetLayer.java"] = ForgeSkyLayers.planet(packageName);
     if (hasConstellation) files[java + "ConstellationLayer.java"] = ForgeSkyLayers.constellation(packageName);
     for (const { id, type, properties } of layers) {
@@ -448,7 +461,9 @@ public final class SkyWorkshopMod {}
       } else if (SkyAurora.isType(type)) {
         const path = effectsFolder + id;
         const shader = modId + ":" + path;
-        addLayer(`new AuroraLayer("${shader}", ${properties.aurora && properties.opacity > 0}, ${properties.speed})`, properties);
+        const motion = moving.length ? ", " + (SkyAuroraMotion.plan(properties)
+          ? `AuroraMotion.path${moving.findIndex(layer => layer.id === id)}()` : "null") : "";
+        addLayer(`new AuroraLayer("${shader}", ${properties.aurora && properties.opacity > 0}, ${properties.speed}${motion})`, properties);
         for (const [extension, source] of Object.entries(auroraShaders(properties, shader))) {
           files[assets + "shaders/core/" + path + "." + extension] = source;
         }
