@@ -4,7 +4,7 @@
   const MAX_STOPS = SkyAurora.maxStops;
   const stop = (at, color) => ({ at, color });
   const defaults = Object.freeze({
-    ...SkyAuroraPath.defaults,
+    ...SkyAuroraPath.defaults, ...SkyRing.defaults,
     followSky: false, displayPeriod: null, sunriseOffset: SkyDaylight.defaultSunriseOffset,
     aurora: true, gradient: [stop(0, "#14e48f"), stop(32, "#199c9f"), stop(100, "#34489d")],
     noiseType: "signed", auroraPath: SkyAuroraPath.normalize(), auroraCount: 1,
@@ -33,7 +33,7 @@
   ];
 
   const ranges = Object.freeze({
-    ...SkyAuroraPath.ranges,
+    ...SkyAuroraPath.ranges, ...SkyRing.ranges,
     auroraBaseHeight: [-96, 96, 1], auroraPlaneRadius: [48, 1920, 1],
     auroraCount: [1, 4, 1], lowerSoftness: [0, 1, 0.01], upperSoftness: [0, 1, 0.01],
     curtainDensity: [0.25, 4, 0.01], streakDensity: [0, 24, 1], gapDensity: [0, 24, 1], gapDepth: [0, 1, 0.01],
@@ -77,6 +77,7 @@
         return [key, typeof value === "string" && Object.hasOwn(SkyAurora.baseTypes, value) ? value : initial];
       }
       if (key === "auroraPath") return [key, SkyAuroraPath.normalize(value)];
+      if (key === "ringTexture") return [key, SkyPlanet.textureSize(value) ? value : ""];
       if (key === "planetTexture") return [key, SkyPlanet.normalizeTexture(value)];
       if (key === "displayPeriod") {
         return [key, typeof value === "string" && Object.hasOwn(SkyDaylight.displayPeriods, value) ? value : initial];
@@ -94,6 +95,10 @@
     normalized.auroraRange = SkyRange.normalize(settings.auroraRange,
       SkyAurora.legacyRange({ ...settings, ribbons: normalized.ribbons }));
     normalized.starRange = SkyRange.normalize(settings.starRange, SkyRange.stars);
+    // Saved free-form rings predate the symmetry option, even if their edges happen to match.
+    const symmetric = settings.ringRange && settings.ringSymmetric === undefined ? false : normalized.ringSymmetric;
+    Object.assign(normalized, SkyRing.editRange(SkyRing.range, settings.ringRange ?? {}, symmetric));
+    normalized.ringCrop = SkyRing.crop(settings.ringCrop, normalized.ringTexture);
     normalized.planetRange = SkyRange.normalize({ ...settings.planetRange, start: 0, inner: 0, sweep: 360 }, SkyRange.planet);
     normalized.planetRange.outer = clamp(normalized.planetRange.outer, ...SkyRange.fields.radius.slice(0, 2));
     normalized.constellationRange = SkyConstellation.normalizeRange(settings.constellationRange);
@@ -448,6 +453,7 @@
     const layers = {
       aurora: () => [SkyAurora.regions(settings), "#ffca78", radius],
       stars: () => [[SkyRange.region(settings.starRange)], "#aabaff", radius],
+      ring: () => [[SkyRange.region(settings.ringRange)], "#ffd39b", radius],
       planet: () => [[SkyRange.region(settings.planetRange)], "#efc6a3", SkyPlanet.radius],
       constellation: () => [[SkyRange.region(settings.constellationRange)], "#d6c9ff", SkyConstellation.radius]
     };
@@ -483,7 +489,7 @@
   }
 
   function sceneFrame(layers, view, aspect, height, stars, frustum, showSkybox, planetImages, daylight, rotations, animationSeconds,
-      constellations, constellationImages) {
+      constellations, sharedImages) {
     const { right, up, forward } = cameraAxes(view);
     const eye = view.position;
     const width = height * aspect;
@@ -515,6 +521,8 @@
         areas.set(id, SkyAurora.regions(properties));
       } else if (type === "sine-aurora") {
         paths.set(id, SkyAuroraMotion.path(properties, animationSeconds));
+      } else if (type === "ring") {
+        areas.set(id, [SkyRange.region(properties.ringRange)]);
       } else if (type === "planet") {
         areas.set(id, [SkyRange.region(properties.planetRange)]);
       }
@@ -530,8 +538,8 @@
         const range = offset(properties.auroraRange);
         const area = { ...areas.get(id)[0], ...SkyRange.frame(range) };
         point = areaCenter(area, 0.5);
-      } else if (type === "stars") {
-        const area = SkyRange.region(offset(properties.starRange));
+      } else if (type === "stars" || type === "ring") {
+        const area = SkyRange.region(offset(type === "ring" ? properties.ringRange : properties.starRange));
         point = areaCenter(area, 0.82);
       } else if (type === "planet") {
         point = SkyRange.frame(offset(properties.planetRange)).axis.map(value => value * SkyPlanet.radius);
@@ -688,6 +696,8 @@
       for (let index = layers.length - 1; index >= 0; index--) {
         const { id, type, properties } = layers[index];
         if (SkyDaylight.opacity(properties.displayPeriod, daylight) === 0) continue;
+        if (type === "ring" && properties.ring && properties.ringOpacity > 0 &&
+            hits.some(({ direction }) => SkyRange.contains(areas.get(id)[0], toLocal(direction, id)))) return id;
         if (type === "planet" && properties.planet && planetImages.get(id) &&
             globeHits.some(({ direction }) => SkyRange.contains(areas.get(id)[0], toLocal(direction, id)))) return id;
         if (type === "constellation" && properties.constellation) {
@@ -695,7 +705,7 @@
           if (!geometry) continue;
           const points = geometry.stars.map(star => star ? projectLayer(star.center, id) : null);
           if (points.some((point, i) => point && Math.hypot(x - point[0], y - point[1]) <= 6 &&
-              (!geometry.stars[i].texture || constellationImages.get(geometry.stars[i].texture)?.image)) ||
+              (!geometry.stars[i].texture || sharedImages.get(geometry.stars[i].texture)?.image)) ||
               geometry.links.some(([a, b]) => nearSegment(points[a], points[b], x, y))) return id;
         }
         if (SkyAurora.isType(type) && SkyAurora.isPlane(properties)) {
@@ -846,6 +856,31 @@
       return effect;
     }
 
+    let ringEffect;
+    function ringShader(properties) {
+      if (!ringEffect) {
+        const shader = createProgram(`#version 300 es
+          precision highp float;
+          precision highp int;
+          ${SkyRing.fragment}`);
+        const location = key => gl.getUniformLocation(shader.program, key);
+        const uniforms = Object.keys(SkyRing.uniforms(properties)).map(key => [key, location(key)]);
+        ringEffect = { shader, uniforms, phase: location("RingPhase") };
+      }
+      return ringEffect;
+    }
+    function setRingUniforms(properties, seconds) {
+      if (ringEffect.settings !== properties) {
+        const values = SkyRing.uniforms(properties);
+        for (const [key, location] of ringEffect.uniforms) {
+          if (values[key].length === 3) gl.uniform3fv(location, values[key]);
+          else gl.uniform4fv(location, values[key]);
+        }
+        ringEffect.settings = properties;
+      }
+      gl.uniform1f(ringEffect.phase, SkyRing.phase(properties, seconds));
+    }
+
     let textured;
     const texturedSource = `#version 300 es
         precision highp float;
@@ -892,7 +927,7 @@
     let cloudPreview;
     const planets = new Map();
     const constellations = new Map();
-    const starTextures = new Map();
+    const sharedTextures = new Map();
     const starMesh = new Mesh(ranges.count[1] * 12);
     upload(hillMesh, hillBuffer, gl.STATIC_DRAW);
     upload(gridMesh, gridBuffer, gl.STATIC_DRAW);
@@ -920,6 +955,14 @@
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
     }
 
+    function bindSharedImage(images, texture) {
+      const image = images.get(texture)?.image;
+      if (!image) return false;
+      if (!sharedTextures.has(texture)) sharedTextures.set(texture, { texture: gl.createTexture() });
+      bindImage(sharedTextures.get(texture), image);
+      return true;
+    }
+
     let fence;
     function ready() {
       if (gl.isContextLost()) return false;
@@ -944,7 +987,7 @@
 
     let sized = false;
     function render(layers, view, { animationSeconds, daylight }, options) {
-      const { playerView, playerAspect, showTerrain, showSkybox, showBounds, selection, planetImages, constellationImages,
+      const { playerView, playerAspect, showTerrain, showSkybox, showBounds, selection, planetImages, sharedImages,
         skyReference, editPath, settledSize } = options;
       const { clientWidth, clientHeight } = canvas;
       const cssWidth = Math.max(1, clientWidth);
@@ -1000,10 +1043,11 @@
         gl.deleteBuffer(resource.buffer);
         constellations.delete(id);
       }
-      for (const [key, resource] of starTextures) {
-        if (constellationImages.has(key)) continue;
+      if (ringEffect?.settings && !sharedImages.has(SkyRing.texture(ringEffect.settings))) ringEffect.settings = null;
+      for (const [key, resource] of sharedTextures) {
+        if (sharedImages.has(key)) continue;
         gl.deleteTexture(resource.texture);
-        starTextures.delete(key);
+        sharedTextures.delete(key);
       }
 
       gl.clearColor(...(inScene ? [0.043, 0.061, 0.082, 1] : [0, 0, 0, 1]));
@@ -1073,6 +1117,11 @@
           if (plane) gl.drawArrays(gl.TRIANGLES, 0, 3);
           else draw(skyMesh, skyBuffer);
           gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        } else if (type === "ring" && properties.ring && properties.ringOpacity > 0) {
+          if (!bindSharedImage(sharedImages, SkyRing.texture(properties))) continue;
+          use(ringShader(properties).shader, rotation, opacity);
+          setRingUniforms(properties, animationSeconds);
+          draw(skyMesh, skyBuffer);
         } else if (type === "constellation" && properties.constellation) {
           let resource = constellations.get(id);
           if (resource?.properties !== properties) {
@@ -1086,10 +1135,7 @@
           draw(mesh, buffer, gl.LINES, 0, lineEnd);
           draw(mesh, buffer, gl.TRIANGLES, lineEnd, colorEnd);
           for (const { texture, start, end } of materials) {
-            const image = constellationImages.get(texture)?.image;
-            if (!image) continue;
-            if (!starTextures.has(texture)) starTextures.set(texture, { texture: gl.createTexture() });
-            bindImage(starTextures.get(texture), image);
+            if (!bindSharedImage(sharedImages, texture)) continue;
             textured ??= createProgram(texturedSource);
             use(textured, rotation, opacity);
             draw(mesh, buffer, gl.TRIANGLES, start, end);
@@ -1187,7 +1233,7 @@
 
       finishFrame();
       return sceneFrame(visibleLayers, view, aspect, cssHeight, stars, frustumMesh, showSkybox, planetImages,
-        daylight, rotations, animationSeconds, constellations, constellationImages);
+        daylight, rotations, animationSeconds, constellations, sharedImages);
     }
     return { ready, draw: render };
   }

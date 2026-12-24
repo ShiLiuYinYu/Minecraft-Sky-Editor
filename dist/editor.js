@@ -29,6 +29,7 @@
     aurora: '<path d="M2 14c3 0 3-6 6-6s3 8 6 8 3-5 8-5M3 19c4 0 4-5 6-5m6 6c3 0 4-3 6-3"/>',
     "sine-aurora": '<path d="M3 16c4 0 4-8 9-8s5 6 9 6"/><circle cx="3" cy="16" r="1.5"/><circle cx="12" cy="8" r="1.5"/><circle cx="21" cy="14" r="1.5"/>',
     stars: '<path d="m11 3 1.7 5.3L18 10l-5.3 1.7L11 17l-1.7-5.3L4 10l5.3-1.7L11 3Zm7 12v6m-3-3h6"/>',
+    ring: '<g transform="rotate(-25 12 12)"><ellipse cx="12" cy="12" rx="11" ry="5"/><ellipse cx="12" cy="12" rx="7" ry="2.6"/></g>',
     planet: '<circle cx="12" cy="12" r="7"/><ellipse cx="12" cy="12" rx="11" ry="3" transform="rotate(-30 12 12)"/>',
     constellation: '<path d="m4 15 6-9 8 3 2 10"/><circle cx="4" cy="15" r="1.5"/><circle cx="10" cy="6" r="1.5"/><circle cx="18" cy="9" r="1.5"/><circle cx="20" cy="19" r="1.5"/>',
     sky: '<path d="M7 17H5a3 3 0 0 1 0-6 5 5 0 0 1 9.5-1.8A4 4 0 1 1 17 17H7Z"/>',
@@ -59,7 +60,7 @@
   let layers = [...SkySceneDocument.objects(rendering)];
   let objects;
   let planetImages = new Map();
-  let constellationImages = new Map();
+  let sharedImages = new Map();
   const textureLoads = new WeakMap();
   const textureRequests = new WeakMap();
   const embeddedTextures = new Set();
@@ -135,6 +136,7 @@
       colors: [["starColor", "星光颜色"]],
       sliders: [["count", "星星数量"], ["brightness", "亮度", percent], ["size", "角半径", degrees], ["twinkle", "闪烁强度", percent]]
     },
+    ring: { title: "星环", enable: "ring" },
     planet: { title: "行星", enable: "planet" },
     constellation: { title: "星座", enable: "constellation" },
     sky: {
@@ -314,7 +316,7 @@
   }
 
   function updateSettings() {
-    syncConstellationImages();
+    syncSharedImages();
     const saved = persist();
     refreshSliders();
     redraw = true;
@@ -552,14 +554,19 @@
   const rangeHandles = Object.fromEntries(Object.entries(SkyRange.fields).map(([key, bounds]) =>
     ["range" + key[0].toUpperCase() + key.slice(1), bounds]));
   const rangeField = key => key === "rangeRadius" ? "outer" : key[5].toLowerCase() + key.slice(6);
-  function changeRange(edits) {
+  function changeRange(edits, symmetric = selectedObject.properties.ringSymmetric) {
     const key = rangeKeys[selectedObject.type];
     const current = selectedObject.properties[key];
-    const next = selectedObject.type === "constellation" ? SkyConstellation.normalizeRange({ ...current, ...edits })
-      : SkyRange.normalize({ ...current, ...edits }, current);
-    if (selectedObject.type === "planet") next.outer = SkyRange.clamp(next.outer, ...SkyRange.fields.radius.slice(0, 2));
-    if (Object.keys(next).every(field => next[field] === current[field])) return;
-    selectedObject.properties = { ...selectedObject.properties, [key]: next };
+    if (selectedObject.type === "ring") {
+      const changes = SkyRing.editRange(current, edits, symmetric);
+      selectedObject.properties = { ...selectedObject.properties, ...changes };
+    } else {
+      const next = selectedObject.type === "constellation" ? SkyConstellation.normalizeRange({ ...current, ...edits })
+        : SkyRange.normalize({ ...current, ...edits }, current);
+      if (selectedObject.type === "planet") next.outer = SkyRange.clamp(next.outer, ...SkyRange.fields.radius.slice(0, 2));
+      if (Object.keys(next).every(field => next[field] === current[field])) return;
+      selectedObject.properties = { ...selectedObject.properties, [key]: next };
+    }
     updateSettings();
   }
 
@@ -570,25 +577,31 @@
     return image;
   }
 
-  function constellationTextures(layers) {
-    return new Set(layers.filter(node => node.type === "constellation")
-      .flatMap(node => node.properties.constellationStars.map(star => star.texture)).filter(Boolean));
+  function sharedTextures(layers) {
+    const textures = new Set();
+    for (const { type, properties } of layers) {
+      if (type === "ring") textures.add(SkyRing.texture(properties));
+      if (type === "constellation") {
+        for (const star of properties.constellationStars) if (star.texture) textures.add(star.texture);
+      }
+    }
+    return textures;
   }
 
-  function syncConstellationImages() {
-    const textures = constellationTextures(layers);
-    for (const texture of constellationImages.keys()) {
-      if (!textures.has(texture)) constellationImages.delete(texture);
+  function syncSharedImages() {
+    const textures = sharedTextures(layers);
+    for (const texture of sharedImages.keys()) {
+      if (!textures.has(texture)) sharedImages.delete(texture);
     }
     for (const texture of textures) {
-      if (constellationImages.has(texture)) continue;
+      if (sharedImages.has(texture)) continue;
       const entry = {};
-      constellationImages.set(texture, entry);
+      sharedImages.set(texture, entry);
       void decodeTexture(texture).then(image => {
         entry.image = image;
         redraw = true;
       }, () => {
-        if (constellationImages.get(texture) === entry) storageStatus.textContent = "无法读取已保存的星星贴图";
+        if (sharedImages.get(texture) === entry) storageStatus.textContent = "无法读取已保存的星星或星环贴图";
       });
     }
   }
@@ -658,7 +671,9 @@
 
     const limit = SkyPlanet.maxTextureSize;
     const details = element("div", "help");
-    const hint = element("p", "", `支持 PNG、JPEG 或 WebP，最大 ${limit} × ${limit} 像素。图片将居中裁成正方形。`);
+    const square = key !== "ringTexture";
+    const hint = element("p", "", `支持 PNG、JPEG 或 WebP，最大 ${limit} × ${limit} 像素。`
+      + (square ? "图片将居中裁成正方形。" : "原图横向沿圆周重复，上边对应外缘。移除贴图后恢复默认细纹。"));
     hint.id = "material-hint";
     const status = element("p");
     status.setAttribute("role", "status");
@@ -673,7 +688,7 @@
       textureRequests.set(requestOwner, request);
       status.textContent = "正在读取贴图…";
       try {
-        const texture = SkyPlanet.normalizeTexture(await SkyPlanet.importTexture(file));
+        const texture = SkyPlanet.normalizeTexture(await SkyPlanet.importTexture(file, { square }));
         if (!texture) throw new Error("Invalid texture");
         if (!isCurrent(request)) return;
         write(texture);
@@ -706,6 +721,93 @@
     return wrapper;
   }
 
+  function editRingMaterial(node) {
+    const modal = $("#ring-editor");
+    const source = $("#ring-source");
+    const image = source.querySelector("img");
+    const selection = $("#ring-selection");
+    const strip = $("#ring-strip").getContext("2d");
+    const texture = node.properties.ringTexture;
+    const { width, height } = SkyPlanet.textureSize(texture);
+    const inputs = [...modal.querySelectorAll("input")];
+    const listeners = new AbortController();
+    const options = { signal: listeners.signal };
+    let rect = { ...node.properties.ringCrop };
+    let drag;
+    $("#ring-size").textContent = `原图 · ${width} × ${height} px`;
+    source.style.width = `min(100%, ${48 * width / height}vh)`;
+    strip.imageSmoothingEnabled = false;
+    function refresh() {
+      for (const input of inputs) {
+        input.value = rect[input.name];
+        input.max = ({ x: width - 1, y: height - 1, width: width - rect.x, height: height - rect.y })[input.name];
+      }
+      Object.assign(selection.style, { left: rect.x / width * 100 + "%", top: rect.y / height * 100 + "%",
+        width: rect.width / width * 100 + "%", height: rect.height / height * 100 + "%" });
+      strip.clearRect(0, 0, strip.canvas.width, strip.canvas.height);
+      if (!image.naturalWidth) return;
+      const tile = strip.canvas.width / 3;
+      for (let i = 0; i < 3; i++) {
+        strip.drawImage(image, rect.x, rect.y, rect.width, rect.height, i * tile, 0, tile, strip.canvas.height);
+      }
+    }
+    image.addEventListener("load", refresh, options);
+    image.src = texture;
+    for (const field of inputs) {
+      field.addEventListener("change", () => {
+        if (Number.isFinite(field.valueAsNumber)) rect = SkyRing.crop({ ...rect, [field.name]: field.valueAsNumber }, texture);
+        refresh();
+      }, options);
+      field.addEventListener("keydown", event => { if (event.key === "Enter") field.blur(); }, options);
+    }
+    function point(event) {
+      const box = source.getBoundingClientRect();
+      return [Math.round((event.clientX - box.left) * width / box.width),
+        Math.round((event.clientY - box.top) * height / box.height)];
+    }
+    source.addEventListener("pointerdown", event => {
+      if (event.button !== 0 || drag) return;
+      const [x, y] = point(event);
+      const edge = event.target.dataset.edge;
+      drag = { id: event.pointerId, x, y, rect, edge, move: event.target === selection };
+      source.setPointerCapture(event.pointerId);
+    }, options);
+    source.addEventListener("pointermove", event => {
+      if (drag?.id !== event.pointerId) return;
+      const [x, y] = point(event);
+      const { rect: r, edge } = drag;
+      const { clamp } = SkyRange;
+      if (drag.move) {
+        rect = { ...r, x: clamp(r.x + x - drag.x, 0, width - r.width), y: clamp(r.y + y - drag.y, 0, height - r.height) };
+      } else {
+        const ax = edge ? r.x + (edge.endsWith("w") ? r.width : 0) : drag.x;
+        const ay = edge ? r.y + (edge.startsWith("n") ? r.height : 0) : drag.y;
+        const bx = clamp(x, 0, width);
+        const by = clamp(y, 0, height);
+        rect = { x: Math.min(ax, bx, width - 1), y: Math.min(ay, by, height - 1),
+          width: Math.max(1, Math.abs(bx - ax)), height: Math.max(1, Math.abs(by - ay)) };
+      }
+      refresh();
+    }, options);
+    source.addEventListener("lostpointercapture", () => { drag = null; }, options);
+    $("#ring-reset").addEventListener("click", () => { rect = SkyRing.crop(null, texture); refresh(); }, options);
+    $("#ring-cancel").addEventListener("click", () => modal.close(), options);
+    $("#ring-apply").addEventListener("click", () => {
+      if (node.properties.ringTexture === texture) {
+        node.properties = { ...node.properties, ringCrop: rect };
+        updateSettings();
+      }
+      modal.close();
+    }, options);
+    modal.addEventListener("close", () => {
+      listeners.abort();
+      image.removeAttribute("src");
+      strip.clearRect(0, 0, strip.canvas.width, strip.canvas.height);
+    }, options);
+    refresh();
+    modal.showModal();
+  }
+
   function rangeControls(node) {
     const details = element("details", "control-section");
     const fields = element("div", "controls section-fields");
@@ -720,32 +822,57 @@
       for (const [value, name] of [["cap", "球冠"], ["sector", "扇形"], ["ring", "环形带"], ["arc", "弧带"]]) {
         shapes.add(new Option(name, value));
       }
+      const hint = element("p", "help", "用「粗细」调整环带总宽度，内角和外角以 90° 为中心对称变化。缩小扫过角会切换为弧带。");
+      if (node.type === "ring") shapes.add(new Option("对称环", "symmetric"));
       const showShape = () => {
-        shapes.value = read("inner") > 0 ? (read("sweep") === 360 ? "ring" : "arc")
+        hint.hidden = !node.properties.ringSymmetric;
+        shapes.value = node.properties.ringSymmetric ? "symmetric" : read("inner") > 0 ? (read("sweep") === 360 ? "ring" : "arc")
           : (read("sweep") === 360 ? "cap" : "sector");
       };
       sliderUpdates.set("shape", showShape);
       showShape();
       shapes.addEventListener("change", () => {
+        if (shapes.value === "symmetric") {
+          const width = read("inner") > 0 && read("outer") > read("inner")
+            ? read("outer") - read("inner") : SkyRing.range.outer - SkyRing.range.inner;
+          changeRange({ sweep: 360, thickness: width }, true);
+          return;
+        }
         const outer = read("outer") || 45;
         const band = ["ring", "arc"].includes(shapes.value);
         const closed = ["cap", "ring"].includes(shapes.value);
         changeRange({ outer, inner: band ? read("inner") || outer / 2 : 0,
-          sweep: closed ? 360 : read("sweep") < 360 ? read("sweep") : 120 });
+          sweep: closed ? 360 : read("sweep") < 360 ? read("sweep") : 120 }, false);
       });
       label.append(shapes);
       fields.append(label);
+      if (node.type === "ring") fields.append(hint);
     }
     const angles = isPlanet || isConstellation ? [["yaw", "中心方位"], ["pitch", "中心仰角"],
       ["roll", isPlanet ? "贴图旋转" : "绕轴旋转"], ["radius", isPlanet ? "行星角半径" : "星座角半径"]]
       : [["yaw", "轴向方位"], ["pitch", "轴向仰角"], ["roll", "绕轴旋转"], ["start", "起始角"],
         ["sweep", "扫过角"], ["inner", "内角"], ["outer", "外角"]];
-    fields.append(...angles.map(([field, label]) => {
+    const ranges = isConstellation ? { ...SkyRange.fields, radius: [0, 90, 0.05] } : SkyRange.fields;
+    const edges = [];
+    for (const [field, label] of angles) {
       const property = field === "radius" ? "outer" : field;
-      const ranges = isConstellation ? { ...SkyRange.fields, radius: [0, 90, 0.05] } : SkyRange.fields;
-      return slider([field, label, degrees], ranges, () => read(property), (_, value) =>
+      const control = slider([field, label, degrees], ranges, () => read(property), (_, value) =>
         changeRange({ [property]: value }));
-    }));
+      if (field === "inner" || field === "outer") edges.push(control);
+      fields.append(control);
+    }
+    if (node.type === "ring") {
+      const width = slider(["thickness", "粗细", degrees], { thickness: SkyRing.thicknessRange },
+        () => SkyRing.thickness(node.properties.ringRange), (_, thickness) => changeRange({ thickness }));
+      fields.insertBefore(width, edges[0]);
+      const inputs = edges.flatMap(edge => [...edge.querySelectorAll("input")]);
+      const refresh = () => {
+        width.hidden = !node.properties.ringSymmetric;
+        for (const input of inputs) input.disabled = node.properties.ringSymmetric;
+      };
+      sliderUpdates.set("ringEdges", refresh);
+      refresh();
+    }
     details.append(element("summary", "", "显示范围"), fields);
     return details;
   }
@@ -1186,8 +1313,10 @@
 
     const controls = element("div", "controls");
     if (type !== "sky") controls.append(daylightControls(node));
-    if (type === "sky") {
-      for (const [key, label] of [["vanillaClouds", "预览云层"], ["vanillaCelestials", "预览太阳与月亮"]]) {
+    if (type === "sky" || type === "ring") {
+      const switches = type === "ring" ? [["ringFlipX", "水平翻转"], ["ringFlipY", "垂直翻转"]]
+        : [["vanillaClouds", "预览云层"], ["vanillaCelestials", "预览太阳与月亮"]];
+      for (const [key, label] of switches) {
         const row = element("div", "switch-setting", label);
         const toggle = element("button", "switch");
         toggle.type = "button";
@@ -1201,7 +1330,7 @@
         row.append(toggle);
         controls.append(row);
       }
-      controls.append(vanillaAssetControl());
+      if (type === "sky") controls.append(vanillaAssetControl());
     }
     if (SkyAurora.isType(type)) {
       const path = type === "sine-aurora";
@@ -1238,6 +1367,24 @@
         details.append(element("summary", "", section.title), fields);
         controls.append(details);
       }
+    } else if (type === "ring") {
+      const edit = element("button", "button subtle", "编辑材质");
+      edit.type = "button";
+      edit.addEventListener("click", () => editRingMaterial(node));
+      const refresh = () => {
+        const { ringTexture, ringCrop } = node.properties;
+        edit.hidden = !ringTexture;
+        edit.textContent = `编辑材质 · ${ringCrop.width} × ${ringCrop.height}`;
+      };
+      sliderUpdates.set("ringCrop", refresh);
+      refresh();
+      controls.append(textureControl("星环贴图", "ringTexture", () => node.properties.ringTexture, texture => {
+        node.properties = { ...node.properties, ringTexture: texture, ringCrop: SkyRing.crop(null, texture) };
+        updateSettings();
+      }, node), edit, colorControl("材质颜色", node.properties.ringColor, value => change("ringColor", value)),
+        slider(["ringOpacity", "不透明度", percent]), slider(["ringBrightness", "亮度", percent]),
+        slider(["ringRepeat", "材质重复次数"]), slider(["ringOffset", "材质偏移", percent]),
+        slider(["ringSpeed", "自转速度", "°/秒"]));
     } else if (type === "planet") {
       controls.append(textureControl("行星贴图", "planetTexture", () => node.properties.planetTexture,
         texture => setPlanetTexture(node, texture), node), slider(["planetTextureScale", "贴图缩放", percent]));
@@ -1589,7 +1736,7 @@
   const sceneTools = SkySceneTools.create({
     viewport, canvas, onSelect: id => selectSceneObject(objects.get(id) ?? null),
     readPathIndex: () => pathIndex, readGroupFacing: () => groupGeometry(selectedObject).facing,
-    ranges: { ...SkyScene.ranges, ...playerRanges, ...rangeHandles,
+    ranges: { ...SkyScene.ranges, ...playerRanges, ...rangeHandles, rangeThickness: SkyRing.thicknessRange,
       pathYaw: SkyRange.fields.yaw, pathPitch: SkyRange.fields.pitch,
       groupYaw: SkyRange.fields.yaw, groupPitch: SkyRange.fields.pitch },
     read: readTransformField, beginEdit: beginHandleEdit, onPathKey: removePathPoint,
@@ -1744,6 +1891,7 @@
     const hasPreview = visiblePreviews.length > 0;
     const animated = hasPreview && !paused && layers.some(({ previewVisible, properties }) => properties.vanillaClouds ||
       (previewVisible && ((properties.aurora && properties.opacity > 0 && (properties.speed > 0 || SkyAuroraMotion.animated(properties)))
+      || (properties.ring && properties.ringOpacity > 0 && properties.ringSpeed !== 0)
       || (properties.stars && properties.count > 0 && properties.brightness > 0 && properties.twinkle > 0))));
     if (animated && previousFrame !== undefined) {
       seconds += Math.min((now - previousFrame) / 1000, 0.1);
@@ -1753,7 +1901,7 @@
     if (redraw && hasPreview && now - lastPreviewDraw >= previewFrameInterval - 1 &&
         visiblePreviews.every(preview => usePreview(preview, "ready"))) {
       const options = {
-        playerView, showTerrain, showSkybox, showBounds, planetImages, constellationImages, skyReference,
+        playerView, showTerrain, showSkybox, showBounds, planetImages, sharedImages, skyReference,
         editPath: sceneTools.tool === "path" ? selectedObject.id : null,
         selection: selectedObject ? [...SkySceneDocument.objects(selectedObject)] : [],
         playerAspect: Math.max(1, playerCanvas.clientWidth) / Math.max(1, playerCanvas.clientHeight)
@@ -1865,6 +2013,7 @@
     if (type === "camera") return readPlayerField(key);
     if (key.startsWith("group")) return Number(groupGeometry(selectedObject).facing[angleField(key)].toFixed(2));
     if (key.startsWith("path")) return properties.auroraPath[pathIndex][angleField(key)];
+    if (key === "rangeThickness") return SkyRing.thickness(properties.ringRange);
     if (key.startsWith("range")) return properties[rangeKeys[type]][rangeField(key)];
     return properties[key];
   }
@@ -1919,7 +2068,8 @@
             const name = rangeField(field);
             return [name, ["yaw", "roll", "start"].includes(name) ? signedAngle(value) : value];
           }));
-          changeRange({ ...range, ...next });
+          if (type === "ring") changeRange(next, properties.ringSymmetric);
+          else changeRange({ ...range, ...next });
         } else {
           const value = SkyScene.clamp(edits[key], ...SkyScene.ranges[key].slice(0, 2));
           if (value !== node.properties[key]) change(key, value);
@@ -1928,7 +2078,7 @@
       cancel() {
         if (type === "camera") setPlayerView(originalPlayerView);
         else if (key.startsWith("path")) editPath(properties.auroraPath, index);
-        else if (key.startsWith("range")) changeRange(properties[rangeKeys[type]]);
+        else if (key.startsWith("range")) changeRange(properties[rangeKeys[type]], properties.ringSymmetric);
         else if (node.properties[key] !== properties[key]) change(key, properties[key]);
       }
     };
@@ -2100,7 +2250,7 @@
   for (const node of layers) {
     if (node.type === "planet") void loadPlanetImage(node);
   }
-  syncConstellationImages();
+  syncSharedImages();
   canvas.addEventListener("contextmenu", event => event.preventDefault());
   canvas.addEventListener("keyup", event => {
     pressedKeys.delete(event.code);
@@ -2182,7 +2332,7 @@
   }
   document.addEventListener("fullscreenchange", fullscreenState);
   document.addEventListener("keydown", event => {
-    if (event.key === "Escape") {
+    if (event.key === "Escape" && !$("#ring-editor").open) {
       document.querySelector(".viewport.expanded")?.classList.remove("expanded");
       fullscreenState();
     }
@@ -2323,17 +2473,17 @@
     status.textContent = "已开始下载 " + filename;
   });
 
-  function applyProject(data, { planets, constellations }) {
+  function applyProject(data, { planets, shared }) {
     for (const node of layers) {
+      textureRequests.delete(node);
       if (node.type !== "planet") continue;
       textureLoads.delete(node);
-      textureRequests.delete(node);
       if (!inlinePlanetTextures) obsoleteTextureIds.add(node.id);
     }
     inlinePlanetTextures = true;
     embeddedTextures.clear();
     planetImages = planets;
-    constellationImages = constellations;
+    sharedImages = shared;
     scene = data.scene;
     [rendering, cameraObject] = scene.root.children;
     playerView = cameraObject.properties;
@@ -2376,19 +2526,19 @@
       const source = await file.text().catch(() => { throw new Error("无法读取工程文件。"); });
       data = SkyProjectFile.parse(source);
       const objects = [...SkySceneDocument.objects(data.scene.root)];
-      const [planets, constellations] = await Promise.all([
+      const [planets, shared] = await Promise.all([
         Promise.all(objects.filter(node => node.properties?.planetTexture).map(async node => {
           const image = await decodeTexture(node.properties.planetTexture).catch(() => {
             throw new Error("无法读取行星贴图：" + node.name);
           });
           return [node.id, image];
         })),
-        Promise.all([...constellationTextures(objects)].map(async texture => {
-          const image = await decodeTexture(texture).catch(() => { throw new Error("无法读取星星贴图。"); });
+        Promise.all([...sharedTextures(objects)].map(async texture => {
+          const image = await decodeTexture(texture).catch(() => { throw new Error("无法读取星星或星环贴图。"); });
           return [texture, { image }];
         }))
       ]);
-      images = { planets: new Map(planets), constellations: new Map(constellations) };
+      images = { planets: new Map(planets), shared: new Map(shared) };
     } catch (error) {
       showProjectStatus("打开工程失败。" + error.message, true);
       return;

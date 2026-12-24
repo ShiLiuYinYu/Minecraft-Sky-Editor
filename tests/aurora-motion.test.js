@@ -3,7 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-for (const module of ["sky-range", "aurora-path", "aurora-motion", "aurora", "planet", "constellation", "daylight",
+for (const module of ["sky-range", "aurora-path", "aurora-motion", "aurora", "planet", "ring", "constellation", "daylight",
   "scene", "scene-document", "forge-layers", "export", "project-file", "zip"]) require("../dist/" + module + ".js");
 
 const settings = options => SkySceneDocument.propertiesFor("sine-aurora", SkyScene.normalize(options));

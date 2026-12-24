@@ -333,7 +333,6 @@ import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
-import com.mojang.blaze3d.vertex.VertexFormat;
 import net.minecraft.client.renderer.ShaderInstance;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraftforge.client.event.RegisterShadersEvent;
@@ -341,8 +340,6 @@ import org.joml.Matrix4f;
 
 import java.io.IOException;
 import java.util.Objects;
-
-import ${packageName}.SkyMesh.Point;
 
 final class AuroraLayer implements SkyLayer {
     private final ResourceLocation shaderId;
@@ -379,26 +376,58 @@ final class AuroraLayer implements SkyLayer {
         RenderSystem.blendFuncSeparate(GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ONE,
                 GlStateManager.SourceFactor.ZERO, GlStateManager.DestFactor.ONE);
 
-        buffer.begin(VertexFormat.Mode.TRIANGLES, DefaultVertexFormat.POSITION);
-        for (int row = 0; row < SkyMesh.BANDS; row++) {
-            for (int slice = 0; slice < SkyMesh.SLICES; slice++) {
-                Point a = SkyMesh.DOME[row][slice];
-                Point b = SkyMesh.DOME[row][slice + 1];
-                Point c = SkyMesh.DOME[row + 1][slice + 1];
-                Point d = SkyMesh.DOME[row + 1][slice];
-                emit(buffer, a);
-                emit(buffer, b);
-                emit(buffer, c);
-                emit(buffer, a);
-                emit(buffer, c);
-                emit(buffer, d);
-            }
-        }
-        SkyMesh.draw(buffer);
+        SkyMesh.drawDome(buffer);
+    }
+}
+`;
+  }
+
+  function ring(packageName) {
+    return `package ${packageName};
+
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.BufferBuilder;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import net.minecraft.client.renderer.ShaderInstance;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraftforge.client.event.RegisterShadersEvent;
+import org.joml.Matrix4f;
+
+import java.io.IOException;
+import java.util.Objects;
+
+final class RingLayer implements SkyLayer {
+    private final ResourceLocation shaderId;
+    private final ResourceLocation texture;
+    private final double tilesPerSecond;
+    private ShaderInstance shader;
+
+    RingLayer(String shaderId, String textureId, double tilesPerSecond) {
+        this.shaderId = Objects.requireNonNull(ResourceLocation.tryParse(shaderId));
+        this.texture = Objects.requireNonNull(ResourceLocation.tryParse(textureId));
+        this.tilesPerSecond = tilesPerSecond;
     }
 
-    private static void emit(BufferBuilder buffer, Point point) {
-        buffer.vertex(point.x(), point.y(), point.z()).endVertex();
+    void registerShader(RegisterShadersEvent event) throws IOException {
+        event.registerShader(new ShaderInstance(event.getResourceProvider(), shaderId, DefaultVertexFormat.POSITION),
+                loaded -> shader = loaded);
+    }
+
+    @Override
+    public void render(BufferBuilder buffer, Matrix4f view, FrameTime time, float opacity) {
+        if (shader == null) return;
+        int previous = RenderSystem.getShaderTexture(0);
+        try {
+            shader.safeGetUniform("RingView").set(view);
+            shader.safeGetUniform("RingPhase").set((float) ((time.animationSeconds() * tilesPerSecond) % 1));
+            shader.safeGetUniform("LayerOpacity").set(opacity);
+            RenderSystem.setShaderTexture(0, texture);
+            RenderSystem.setShader(() -> shader);
+            RenderSystem.defaultBlendFunc();
+            SkyMesh.drawDome(buffer);
+        } finally {
+            RenderSystem.setShaderTexture(0, previous);
+        }
     }
 }
 `;
@@ -631,6 +660,29 @@ final class SkyMesh {
                 -Math.cos(angle) * Math.cos(elevation) * radius);
     }
 
+    static void drawDome(BufferBuilder buffer) {
+        buffer.begin(VertexFormat.Mode.TRIANGLES, DefaultVertexFormat.POSITION);
+        for (int row = 0; row < BANDS; row++) {
+            for (int slice = 0; slice < SLICES; slice++) {
+                Point a = DOME[row][slice];
+                Point b = DOME[row][slice + 1];
+                Point c = DOME[row + 1][slice + 1];
+                Point d = DOME[row + 1][slice];
+                emit(buffer, a);
+                emit(buffer, b);
+                emit(buffer, c);
+                emit(buffer, a);
+                emit(buffer, c);
+                emit(buffer, d);
+            }
+        }
+        draw(buffer);
+    }
+
+    private static void emit(BufferBuilder buffer, Point point) {
+        buffer.vertex(point.x(), point.y(), point.z()).endVertex();
+    }
+
     static void beginColor(BufferBuilder buffer) {
         beginColor(buffer, VertexFormat.Mode.TRIANGLES);
     }
@@ -685,6 +737,6 @@ final class SkyMesh {
 `;
   }
 
-  globalThis.ForgeSkyLayers = Object.freeze({ gradient, vanillaBackground, stars, aurora, planet, constellation, constellationInstance,
+  globalThis.ForgeSkyLayers = Object.freeze({ gradient, vanillaBackground, stars, aurora, planet, ring, constellation, constellationInstance,
     mesh, region, auroraMotion });
 })();

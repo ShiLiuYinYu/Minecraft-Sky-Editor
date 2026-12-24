@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const version = 10;
+  const version = 11;
   const daylightFields = ["followSky", "displayPeriod", "sunriseOffset"];
   const curtainFields = [...daylightFields, "aurora", "gradient", "lowerSoftness", "upperSoftness", "curtainDensity", "streakDensity",
     "gapDensity", "gapDepth", "opacity", "ribbons", "verticalStretch", "wave", "speed",
@@ -11,15 +11,16 @@
     stars: [...daylightFields, "stars", "starColor", "count", "brightness", "size", "twinkle", "seed", "starRange"],
     aurora: [...curtainFields, "noiseType", "auroraCount", "horizontalStretch", "auroraRange"],
     "sine-aurora": [...curtainFields, "auroraPath", "noiseType", ...Object.keys(SkyAuroraPath.defaults)],
+    ring: [...daylightFields, ...Object.keys(SkyRing.defaults), "ringCrop", "ringRange"],
     planet: [...daylightFields, "planet", "planetTexture", "planetTextureScale", "planetRange"],
     constellation: [...daylightFields, "constellation", "constellationRange", "constellationStars", "constellationLinks"]
   };
   const cameraDefaults = { yaw: 0, pitch: 17, fov: 52 };
   const cameraRanges = { yaw: [0, 359, 1], pitch: [-89, 89, 1], fov: [24, 95, 0.5] };
-  const objectTypes = Object.freeze({ aurora: "极光", "sine-aurora": "曲线极光", planet: "行星", constellation: "星座" });
+  const objectTypes = Object.freeze({ aurora: "极光", "sine-aurora": "曲线极光", planet: "行星", ring: "星环", constellation: "星座" });
   const names = { ...objectTypes, group: "组" };
-  const objectId = /^(aurora|sine-aurora|planet|constellation|group)-([1-9]\d{0,14})$/;
-  const rangeKeys = Object.freeze({ aurora: "auroraRange", stars: "starRange", planet: "planetRange", constellation: "constellationRange" });
+  const objectId = /^(aurora|sine-aurora|planet|ring|constellation|group)-([1-9]\d{0,14})$/;
+  const rangeKeys = Object.freeze({ aurora: "auroraRange", stars: "starRange", planet: "planetRange", ring: "ringRange", constellation: "constellationRange" });
   const displayName = (name, fallback) => (typeof name === "string" && name.trim()) || fallback;
   const wrapYaw = yaw => ((yaw % 360) + 360) % 360;
 
@@ -66,7 +67,7 @@
     const stars = layer("stars-1", "stars", "星空");
     const children = current ? [] : [sky, stars, layer("aurora-1", "aurora", objectTypes.aurora),
       layer("planet-1", "planet", objectTypes.planet)];
-    const nextIds = { aurora: 2, "sine-aurora": 1, planet: 2, constellation: 1, group: 1 };
+    const nextIds = { aurora: 2, "sine-aurora": 1, planet: 2, ring: 1, constellation: 1, group: 1 };
     if (current) {
       for (const type of Object.keys(nextIds)) {
         const next = saved.nextIds?.[type];

@@ -28,6 +28,7 @@
       move: rangeMove, rotate: rangeRotate,
       scale: [...rangeScale, control("size", "星星角半径", "z", 180)]
     },
+    ring: { move: rangeMove, rotate: rangeRotate, scale: [...rangeScale, control("rangeThickness", "粗细", "y", -90)] },
     planet: {
       move: move(["rangeYaw", "rangePitch"], ["中心方位", "中心仰角"]),
       rotate: [control("rangeRoll", "贴图旋转", "z")],
@@ -201,7 +202,10 @@
       const planar = SkyAurora.isPlane(selected?.properties);
       handles.classList.toggle("is-planar", planar);
       for (const { button, keys, label, unit, plane } of controls) {
-        button.hidden = Boolean(plane && !planar);
+        const symmetric = selected?.properties?.ringSymmetric;
+        const edge = keys[0] === "rangeInner" || keys[0] === "rangeOuter";
+        button.hidden = Boolean((plane && !planar) || (edge && symmetric) || (keys[0] === "rangeThickness" && !symmetric));
+        if (button.hidden) continue;
         const values = keys.map(key => read(key));
         const text = values.map(value => unit === "%" ? Math.round(value * 100) + unit : value + unit).join(" / ");
         button.title = `${label} ${text}（拖动或用方向键调整）`;

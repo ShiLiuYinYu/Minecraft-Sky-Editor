@@ -11,6 +11,7 @@
   <script defer src="aurora-motion.js"></script>
   <script defer src="aurora.js"></script>
   <script defer src="planet.js"></script>
+  <script defer src="ring.js"></script>
   <script defer src="constellation.js"></script>
   <script defer src="daylight.js"></script>
   <script defer src="scene.js"></script>
@@ -164,6 +165,38 @@
     </section>
     <footer><span><span class="target-dot"></span>参数保存在此浏览器</span><span>Minecraft 1.20.1 <span class="divider"></span> Forge 47.x <span class="divider"></span> Java 17</span></footer>
   </main>
+  <dialog id="ring-editor" aria-labelledby="ring-title">
+    <div class="dialog-head">
+      <div><h2 id="ring-title">编辑星环材质</h2><p>拖动选区移动，拖动四角缩放。在选区外拖动可重新框选。</p></div>
+    </div>
+    <div class="dialog-body ring-layout">
+      <div class="ring-stage">
+        <div id="ring-source" class="checker">
+          <img alt="星环原图" draggable="false">
+          <div id="ring-selection">
+            <i data-edge="nw"></i><i data-edge="ne"></i><i data-edge="sw"></i><i data-edge="se"></i>
+          </div>
+        </div>
+      </div>
+      <div class="controls">
+        <strong id="ring-size"></strong>
+        <div class="ring-fields">
+          <label class="number-field">X<input name="x" type="number" min="0"></label>
+          <label class="number-field">Y<input name="y" type="number" min="0"></label>
+          <label class="number-field">宽度<input name="width" type="number" min="1"></label>
+          <label class="number-field">高度<input name="height" type="number" min="1"></label>
+        </div>
+        <strong>拼接预览 · 3 次</strong>
+        <canvas id="ring-strip" width="600" height="180" class="checker" aria-label="裁切区域横向拼接预览"></canvas>
+        <p class="help">原点在左上角，单位为像素。预览展示裁切后的原始纹理，检查左右两端能否衔接。</p>
+      </div>
+    </div>
+    <div class="dialog-footer">
+      <button class="button subtle" type="button" id="ring-reset">重置为整张</button>
+      <button class="button subtle" type="button" id="ring-cancel">取消</button>
+      <button class="button primary" type="button" id="ring-apply">应用</button>
+    </div>
+  </dialog>
   <dialog id="export" aria-labelledby="export-title">
     <div class="dialog-head">
       <div><h2 id="export-title">导出 Forge 工程</h2><p>ZIP 包含独立的效果类、着色器和示例维度。</p></div>
