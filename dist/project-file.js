@@ -31,6 +31,15 @@
       if (node.type === "planet" && texture != null && texture !== "" && !SkyPlanet.isDiskTexture(texture)) {
         throw new Error("工程文件包含无效的行星贴图。");
       }
+      const ring = node.properties?.ringTexture;
+      if (node.type === "ring" && ring != null && ring !== "" && !SkyPlanet.textureSize(ring)) {
+        throw new Error("工程文件包含无效的星环贴图。");
+      }
+      const stars = node.properties?.constellationStars;
+      if (node.type === "constellation" && Array.isArray(stars) && stars.slice(0, SkyConstellation.maxStars)
+          .some(star => star?.texture != null && star.texture !== "" && !SkyPlanet.isDiskTexture(star.texture))) {
+        throw new Error("工程文件包含无效的星星贴图。");
+      }
     }
 
     return {

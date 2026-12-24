@@ -9,11 +9,11 @@
     + "else enum extends final finally float for goto if implements import instanceof int interface long native new "
     + "package private protected public return short static strictfp super switch synchronized this throw throws transient "
     + "try void volatile while true false null var yield record sealed permits").split(" "));
-  const typeNames = new Set(("AuroraLayer PlanetLayer SkyGradientLayer VanillaSkyBackground StarfieldLayer SkyLayer SkyMesh SkyWorkshopMod "
+  const typeNames = new Set(("AuroraLayer AuroraMotion RingLayer PlanetLayer ConstellationLayer SkyGradientLayer VanillaSkyBackground StarfieldLayer SkyLayer SkyMesh SkyWorkshopMod "
     + "BufferBuilder BufferUploader DefaultVertexFormat PoseStack Tesselator VertexFormat GlStateManager "
     + "RenderSystem Camera ClientLevel DimensionSpecialEffects GameRenderer ShaderInstance Matrix4f ResourceLocation "
     + "FogType LivingEntity MobEffects Dist RegisterDimensionSpecialEffectsEvent SubscribeEvent Mod Runnable Math "
-    + "Integer List Objects RegisterShadersEvent IOException Point Region Color String Override").toLowerCase().split(" "));
+    + "Integer List Objects RegisterShadersEvent IOException Point Region Color String Override ArrayList Base64 LinkedHashMap Map").toLowerCase().split(" "));
   const identifier = value => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(value) && !keywords.has(value);
   const windowsDevice = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i;
 
@@ -50,7 +50,7 @@
     };
   }
 
-  function scene(packageName, className, modId, effectsId, layers, hasAurora, hasPlanet, hasCustomSky, replacements) {
+  function scene(packageName, className, modId, effectsId, layers, hasAurora, hasRing, hasPlanet, hasConstellation, hasCustomSky, replacements) {
     const { replaceSky, replaceSun, replaceMoon, replaceClouds } = replacements;
     const renderCelestials = "renderCelestials(buffer, rotatingView.set(view), level, partialTick, time.skyAngle());";
     const background = !replaceSky ? `
@@ -78,13 +78,13 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.level.material.FogType;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.RegisterDimensionSpecialEffectsEvent;
-${hasAurora ? "import net.minecraftforge.client.event.RegisterShadersEvent;\n" : ""}import net.minecraftforge.eventbus.api.SubscribeEvent;
+${hasAurora || hasRing ? "import net.minecraftforge.client.event.RegisterShadersEvent;\n" : ""}import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
 import org.joml.Matrix4f;
 
-${hasAurora ? "import java.io.IOException;\n" : ""}import java.util.List;
+${hasAurora || hasRing ? "import java.io.IOException;\n" : ""}import java.util.List;
 import java.util.Objects;
-${hasPlanet ? `\nimport ${packageName}.SkyMesh.Point;\nimport ${packageName}.SkyMesh.Region;\n` : ""}
+${hasPlanet || hasConstellation ? `\nimport ${packageName}.SkyMesh.Point;\n` : ""}${hasPlanet ? `import ${packageName}.SkyMesh.Region;\n` : ""}
 
 @Mod.EventBusSubscriber(modid = "${modId}", value = Dist.CLIENT, bus = Mod.EventBusSubscriber.Bus.MOD)
 public final class ${className} extends DimensionSpecialEffects.OverworldEffects {
@@ -106,10 +106,10 @@ ${layers.map(layer => "            " + layer).join(",\n")}
         event.register(EFFECTS_ID, new ${className}());
     }
 
-${hasAurora ? `    @SubscribeEvent
+${hasAurora || hasRing ? `    @SubscribeEvent
     public static void registerShaders(RegisterShadersEvent event) throws IOException {
         for (SkyLayer.Entry entry : LAYERS) {
-            if (entry.layer() instanceof AuroraLayer aurora) aurora.registerShader(event);
+${hasAurora ? "            if (entry.layer() instanceof AuroraLayer aurora) aurora.registerShader(event);\n" : ""}${hasRing ? "            if (entry.layer() instanceof RingLayer ring) ring.registerShader(event);" : ""}
         }
     }
 
@@ -254,16 +254,51 @@ interface SkyLayer {
 
   const json = value => JSON.stringify(value, null, 2) + "\n";
 
+  const matrixUniform = name => ({ name, type: "matrix4x4", count: 16,
+    values: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] });
+
+  function ringShaders(properties, shaderName) {
+    const params = { ...SkyRing.uniforms(properties), RingPhase: [0], LayerOpacity: [1] };
+    return {
+      json: json({
+        blend: { func: "add", srcrgb: "srcalpha", dstrgb: "1-srcalpha" },
+        vertex: shaderName, fragment: shaderName, attributes: ["Position"], samplers: [{ name: "Sampler0" }],
+        uniforms: ["ModelViewMat", "ProjMat", "RingView"].map(matrixUniform)
+          .concat(Object.entries(params).map(([name, values]) => ({ name, type: "float", count: values.length, values })))
+      }),
+      vsh: `#version 150
+in vec3 Position;
+uniform mat4 ModelViewMat, ProjMat, RingView;
+out vec3 vDirection;
+
+void main() {
+    gl_Position = ProjMat * ModelViewMat * RingView * vec4(Position, 1.0);
+    vDirection = Position;
+}
+`,
+      fsh: "#version 150\n" + SkyRing.fragment
+    };
+  }
+
   function auroraShaders(values, shaderName) {
-    const matrixUniform = name => ({ name, type: "matrix4x4", count: 16,
-      values: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] });
+    const plan = SkyAuroraMotion.plan(values);
+    const pathUniforms = [];
+    if (values.auroraPath && values.flowMode !== "natural") {
+      pathUniforms.push({ name: "FlowTime", type: "float", count: 1, values: [0] });
+    }
+    if (plan) {
+      pathUniforms.push({ name: "PatternScale", type: "float", count: 2, values: [1, 1] });
+      plan.samples.forEach((_, i) => pathUniforms.push({
+        name: `PathPoints[${i}]`, type: "float", count: 4, values: [0, 0, 0, 0]
+      }));
+    }
     return {
       json: json({
         blend: { func: "add", srcrgb: "one", dstrgb: "one", srcalpha: "zero", dstalpha: "one" },
         vertex: shaderName, fragment: shaderName, attributes: ["Position"], samplers: [],
         uniforms: ["ModelViewMat", "ProjMat", "AuroraView"].map(matrixUniform)
           .concat({ name: "AuroraTime", type: "float", count: 1, values: [0] },
-            { name: "LayerOpacity", type: "float", count: 1, values: [1] })
+            { name: "LayerOpacity", type: "float", count: 1, values: [1] }, pathUniforms)
       }),
       vsh: `#version 150
 in vec3 Position;
@@ -287,7 +322,7 @@ void main() {
     };
   }
 
-  function modFiles(packageName, modId, projectName, effectsId, hasPlanet, replaceSky) {
+  function modFiles(packageName, modId, projectName, effectsId, hasPlanet, hasConstellation, hasRing, replaceSky) {
     return {
       "README.md": `# ${projectName}
 
@@ -303,7 +338,7 @@ void main() {
 
 场景类中的 LAYERS 列表按编辑器中的顺序创建图层。极光实例的着色器位于 \`src/main/resources/assets/${modId}/shaders/core/sky_workshop/\`，以对象 ID 命名。${hasPlanet ? "行星实例使用 textures/sky_workshop/ 下以对象 ID 命名的 PNG 贴图。" : ""}
 
-${replaceSky ? "天空罩使用编辑器设置的白天和夜晚配色。" : "天空背景使用游戏提供的天空色和晨昏色，在编辑器图层下方绘制原版样式的天空罩和晨昏光晕。"}极光、星空和行星沿用各自的旋转开关、距日出时间和显示时段。图层收到的昼夜时间来自当前维度，设置了 \`fixed_time\` 的维度使用该固定时刻。
+${hasRing ? "星环贴图保留完整原图，裁切范围和材质参数保存在同名着色器 JSON 中。\n\n" : ""}${hasConstellation ? "星座的星星位置、颜色及连线保存在场景类中。星星自定义贴图位于 textures/sky_workshop/ 下对应的星座目录。\n\n" : ""}${replaceSky ? "天空罩使用编辑器设置的白天和夜晚配色。" : "天空背景使用游戏提供的天空色和晨昏色，在编辑器图层下方绘制原版样式的天空罩和晨昏光晕。"}各天空效果沿用各自的旋转开关、距日出时间和显示时段。图层收到的昼夜时间来自当前维度，设置了 \`fixed_time\` 的维度使用该固定时刻。
 
 场景类的 \`REPLACE_SUN\`、\`REPLACE_MOON\` 和 \`REPLACE_CLOUDS\` 保存导出时的替换选项。相应选项为 \`true\` 时，维度跳过该项原版渲染。保留的日月使用 Minecraft 纹理、时间和当前世界月相，保留的云层遵循游戏客户端的云设置。
 
@@ -397,7 +432,10 @@ side = "BOTH"
     const replacements = normalizeReplacements(config);
     const { replaceSky } = replacements;
     const hasAurora = layers.some(layer => SkyAurora.isType(layer.type));
+    const hasRing = layers.some(({ type, properties }) => type === "ring" && properties.ring);
     const hasPlanet = layers.some(({ type, properties }) => type === "planet" && properties.planet && properties.planetTexture);
+    const hasConstellation = layers.some(({ type, properties }) => type === "constellation" && properties.constellation &&
+      properties.constellationStars.some(star => SkyConstellation.fits(star, properties.constellationRange)));
     const hasCustomSky = replaceSky && layers.some(layer => layer.type === "sky");
     const files = {
       [java + "SkyLayer.java"]: layerInterface(packageName),
@@ -409,7 +447,7 @@ import net.minecraftforge.fml.common.Mod;
 @Mod("${modId}")
 public final class SkyWorkshopMod {}
 `,
-      ...modFiles(packageName, modId, projectName, effectsId, hasPlanet, replaceSky),
+      ...modFiles(packageName, modId, projectName, effectsId, hasPlanet, hasConstellation, hasRing, replaceSky),
       [data + "dimension_type/" + effectsPath + ".json"]: json({
         effects: effectsId, natural: true, coordinate_scale: 1, ultrawarm: false,
         has_skylight: true, has_ceiling: false, ambient_light: 0, min_y: -64, height: 384,
@@ -432,8 +470,12 @@ public final class SkyWorkshopMod {}
       const reference = SkyDaylight.referenceAngle(sunriseOffset);
       instances.push(`new SkyLayer.Entry(${source}, ${followSky}, SkyLayer.DisplayPeriod.${(displayPeriod ?? "all").toUpperCase()}, ${reference}F)`);
     };
-    if (hasAurora) files[java + "AuroraLayer.java"] = ForgeSkyLayers.aurora(packageName);
+    const moving = layers.filter(layer => layer.type === "sine-aurora" && SkyAuroraMotion.plan(layer.properties));
+    if (hasAurora) files[java + "AuroraLayer.java"] = ForgeSkyLayers.aurora(packageName, moving.length > 0);
+    if (moving.length) files[java + "AuroraMotion.java"] = ForgeSkyLayers.auroraMotion(packageName, moving);
+    if (hasRing) files[java + "RingLayer.java"] = ForgeSkyLayers.ring(packageName);
     if (hasPlanet) files[java + "PlanetLayer.java"] = ForgeSkyLayers.planet(packageName);
+    if (hasConstellation) files[java + "ConstellationLayer.java"] = ForgeSkyLayers.constellation(packageName);
     for (const { id, type, properties } of layers) {
       if (type === "sky") {
         if (!replaceSky) continue;
@@ -445,17 +487,43 @@ public final class SkyWorkshopMod {}
       } else if (SkyAurora.isType(type)) {
         const path = effectsFolder + id;
         const shader = modId + ":" + path;
-        addLayer(`new AuroraLayer("${shader}", ${properties.aurora && properties.opacity > 0}, ${properties.speed})`, properties);
+        const motion = moving.length ? ", " + (SkyAuroraMotion.plan(properties)
+          ? `AuroraMotion.path${moving.findIndex(layer => layer.id === id)}()` : "null") : "";
+        addLayer(`new AuroraLayer("${shader}", ${properties.aurora && properties.opacity > 0}, ${properties.speed}${motion})`, properties);
         for (const [extension, source] of Object.entries(auroraShaders(properties, shader))) {
+          files[assets + "shaders/core/" + path + "." + extension] = source;
+        }
+      } else if (type === "ring" && properties.ring) {
+        const path = effectsFolder + id;
+        const shader = modId + ":" + path;
+        const texture = "textures/" + path + ".png";
+        files[assets + texture] = SkyPlanet.pngBytes(SkyRing.texture(properties));
+        const speed = properties.ringSpeed / 360 * properties.ringRepeat;
+        addLayer(`new RingLayer("${shader}", "${modId}:${texture}", ${speed})`, properties);
+        for (const [extension, source] of Object.entries(ringShaders(properties, shader))) {
           files[assets + "shaders/core/" + path + "." + extension] = source;
         }
       } else if (type === "planet" && properties.planet && properties.planetTexture) {
         const texture = "textures/" + effectsFolder + id + ".png";
         files[assets + texture] = SkyPlanet.pngBytes(properties.planetTexture);
         addLayer(`new PlanetLayer("${modId}:${texture}", ${ForgeSkyLayers.region(properties.planetRange)}, ${properties.planetTextureScale ?? 1})`, properties);
+      } else if (type === "constellation" && properties.constellation) {
+        const geometry = SkyConstellation.geometry(properties);
+        if (!geometry.stars.some(Boolean)) continue;
+        const texturePaths = new Map();
+        const textureId = (texture, index) => {
+          if (!texturePaths.has(texture)) {
+            const path = "textures/" + effectsFolder + id + "/star-" + (index + 1) + ".png";
+            texturePaths.set(texture, modId + ":" + path);
+            files[assets + path] = SkyPlanet.pngBytes(texture);
+          }
+          return texturePaths.get(texture);
+        };
+        addLayer(ForgeSkyLayers.constellationInstance(geometry, textureId), properties);
       }
     }
-    const source = scene(packageName, className, modId, effectsId, instances, hasAurora, hasPlanet, hasCustomSky, replacements);
+    const source = scene(packageName, className, modId, effectsId, instances, hasAurora, hasRing, hasPlanet, hasConstellation,
+      hasCustomSky, replacements);
     return { projectName, effectsId, files: { [java + className + ".java"]: source, ...files } };
   }
 

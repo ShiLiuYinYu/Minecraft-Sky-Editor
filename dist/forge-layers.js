@@ -213,14 +213,126 @@ final class StarfieldLayer implements SkyLayer {
 `;
   }
 
-  function aurora(packageName) {
+  // Export the rest spline and its local bases once. Keep the evaluator in
+  // sync with aurora-motion.js, including signed 32-bit hash overflow.
+  function auroraMotion(packageName, layers) {
+    const row = values => "{" + values.join(", ") + "}";
+    const factories = layers.map(({ properties }, index) => {
+      const { mode, plane, samples, anchors } = SkyAuroraMotion.plan(properties);
+      const radius = plane ? properties.auroraPlaneRadius : 0;
+      const height = 30 * SkyRange.DEG * properties.verticalStretch;
+      return `
+    static AuroraMotion path${index}() {
+        return new AuroraMotion("${mode}", ${radius}, ${height}, new double[][] {
+            ${samples.map(row).join(",\n            ")}
+        }, new Anchor[] {
+            ${anchors.map(({ s, seed, speed, follow, x, y }) =>
+              `new Anchor(${s}, ${seed}, ${speed}, ${follow}, new double[]${row(x)}, new double[]${row(y)})`).join(",\n            ")}
+        });
+    }
+`;
+    });
+    return `package ${packageName};
+
+import net.minecraft.client.renderer.ShaderInstance;
+
+final class AuroraMotion {
+    private static final int STEPS = ${SkyAuroraPath.subdivisions};
+    private record Anchor(double s, int seed, double speed, double follow, double[] x, double[] y) {}
+    private final String mode;
+    private final double radius, height;
+    private final double[][] rest, shifts, points;
+    private final Anchor[] anchors;
+    private final String[] names;
+
+    private AuroraMotion(String mode, double radius, double height, double[][] rest, Anchor[] anchors) {
+        this.mode = mode;
+        this.radius = radius;
+        this.height = height;
+        this.rest = rest;
+        this.anchors = anchors;
+        shifts = new double[anchors.length][3];
+        points = new double[rest.length][3];
+        names = new String[rest.length];
+        for (int i = 0; i < rest.length; i++) names[i] = "PathPoints[" + i + "]";
+    }
+
+    private static double smooth(double t) {
+        return t * t * (3 - 2 * t);
+    }
+
+    private static double lattice(int i, int seed) {
+        int n = i * 0x9e3779b1 ^ seed * 0x85ebca77;
+        n = (n ^ (n >>> 16)) * 0x7feb352d;
+        n = (n ^ (n >>> 15)) * 0x846ca68b;
+        return Integer.toUnsignedLong(n ^ (n >>> 16)) / 2147483648.0 - 1;
+    }
+
+    private static double noise(double t, int seed) {
+        int i = (int) Math.floor(t);
+        double a = lattice(i, seed);
+        return a + (lattice(i + 1, seed) - a) * smooth(t - i);
+    }
+
+    private double component(Anchor a, int i, int channel, double seconds) {
+        int seed = a.seed + channel * 10007;
+        double t = seconds * a.speed;
+        double local = noise(t * 0.17, seed + 31 * i + 11);
+        if (mode.equals("free")) return local;
+        double wave = Math.sin(6.28318530718 * (1.35 * a.s - t * 0.064 + seed * 0.037));
+        double shared = mode.equals("wave") ? wave : 0.6 * noise(a.s * 1.7 - t * 0.068, seed + 23) + 0.4 * wave;
+        return local + a.follow * (shared - local);
+    }
+
+    private static double length(double x, double y, double z) {
+        return Math.sqrt(x * x + y * y + z * z);
+    }
+
+    private void project(double[] p) {
+        if (radius > 0) return;
+        double size = length(p[0], p[1], p[2]);
+        for (int j = 0; j < 3; j++) p[j] /= size;
+    }
+
+    void update(ShaderInstance shader, double seconds) {
+        for (int i = 0; i < anchors.length; i++) {
+            Anchor a = anchors[i];
+            double x = component(a, i, 0, seconds), y = component(a, i, 1, seconds);
+            double d = Math.max(1, Math.hypot(x, y));
+            double[] origin = rest[i * STEPS], shift = shifts[i];
+            for (int j = 0; j < 3; j++) shift[j] = origin[j] + (x * a.x[j] + y * a.y[j]) / d;
+            project(shift);
+            for (int j = 0; j < 3; j++) shift[j] -= origin[j];
+        }
+        double total = 0;
+        for (int i = 0; i < rest.length; i++) {
+            int k = Math.min(i / STEPS, anchors.length - 2);
+            double t = smooth((double) i / STEPS - k);
+            double[] p = points[i];
+            for (int j = 0; j < 3; j++) {
+                p[j] = rest[i][j] + (1 - t) * shifts[k][j] + t * shifts[k + 1][j];
+            }
+            project(p);
+            if (i > 0) {
+                double[] a = points[i - 1];
+                double chord = length(p[0] - a[0], p[1] - a[1], p[2] - a[2]);
+                total += radius > 0 ? chord * Math.PI / radius : 2 * Math.asin(Math.min(1, chord / 2));
+            }
+            shader.safeGetUniform(names[i]).set((float) p[0], (float) p[1], (float) p[2], (float) total);
+        }
+        shader.safeGetUniform("PatternScale").set((float) Math.max(0.001, total / 2), (float) height);
+    }
+${factories.join("")}}
+`;
+  }
+
+  function aurora(packageName, moving) {
     return `package ${packageName};
 
 import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
-import com.mojang.blaze3d.vertex.VertexFormat;
 import net.minecraft.client.renderer.ShaderInstance;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraftforge.client.event.RegisterShadersEvent;
@@ -229,18 +341,18 @@ import org.joml.Matrix4f;
 import java.io.IOException;
 import java.util.Objects;
 
-import ${packageName}.SkyMesh.Point;
-
 final class AuroraLayer implements SkyLayer {
     private final ResourceLocation shaderId;
     private final boolean enabled;
     private final double speed;
+    ${moving ? "private final AuroraMotion motion;" : ""}
     private ShaderInstance shader;
 
-    AuroraLayer(String shaderId, boolean enabled, double speed) {
+    AuroraLayer(String shaderId, boolean enabled, double speed${moving ? ", AuroraMotion motion" : ""}) {
         this.shaderId = Objects.requireNonNull(ResourceLocation.tryParse(shaderId));
         this.enabled = enabled;
         this.speed = speed;
+        ${moving ? "this.motion = motion;" : ""}
     }
 
     void registerShader(RegisterShadersEvent event) throws IOException {
@@ -257,31 +369,65 @@ final class AuroraLayer implements SkyLayer {
 
         activeShader.safeGetUniform("AuroraView").set(view);
         activeShader.safeGetUniform("AuroraTime").set((float) (time.animationSeconds() * speed));
+        activeShader.safeGetUniform("FlowTime").set((float) time.animationSeconds());
+        ${moving ? "if (motion != null) motion.update(activeShader, time.animationSeconds());" : ""}
         activeShader.safeGetUniform("LayerOpacity").set(opacity);
         RenderSystem.setShader(() -> activeShader);
         RenderSystem.blendFuncSeparate(GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ONE,
                 GlStateManager.SourceFactor.ZERO, GlStateManager.DestFactor.ONE);
 
-        buffer.begin(VertexFormat.Mode.TRIANGLES, DefaultVertexFormat.POSITION);
-        for (int row = 0; row < SkyMesh.BANDS; row++) {
-            for (int slice = 0; slice < SkyMesh.SLICES; slice++) {
-                Point a = SkyMesh.DOME[row][slice];
-                Point b = SkyMesh.DOME[row][slice + 1];
-                Point c = SkyMesh.DOME[row + 1][slice + 1];
-                Point d = SkyMesh.DOME[row + 1][slice];
-                emit(buffer, a);
-                emit(buffer, b);
-                emit(buffer, c);
-                emit(buffer, a);
-                emit(buffer, c);
-                emit(buffer, d);
-            }
-        }
-        SkyMesh.draw(buffer);
+        SkyMesh.drawDome(buffer);
+    }
+}
+`;
+  }
+
+  function ring(packageName) {
+    return `package ${packageName};
+
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.BufferBuilder;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import net.minecraft.client.renderer.ShaderInstance;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraftforge.client.event.RegisterShadersEvent;
+import org.joml.Matrix4f;
+
+import java.io.IOException;
+import java.util.Objects;
+
+final class RingLayer implements SkyLayer {
+    private final ResourceLocation shaderId;
+    private final ResourceLocation texture;
+    private final double tilesPerSecond;
+    private ShaderInstance shader;
+
+    RingLayer(String shaderId, String textureId, double tilesPerSecond) {
+        this.shaderId = Objects.requireNonNull(ResourceLocation.tryParse(shaderId));
+        this.texture = Objects.requireNonNull(ResourceLocation.tryParse(textureId));
+        this.tilesPerSecond = tilesPerSecond;
     }
 
-    private static void emit(BufferBuilder buffer, Point point) {
-        buffer.vertex(point.x(), point.y(), point.z()).endVertex();
+    void registerShader(RegisterShadersEvent event) throws IOException {
+        event.registerShader(new ShaderInstance(event.getResourceProvider(), shaderId, DefaultVertexFormat.POSITION),
+                loaded -> shader = loaded);
+    }
+
+    @Override
+    public void render(BufferBuilder buffer, Matrix4f view, FrameTime time, float opacity) {
+        if (shader == null) return;
+        int previous = RenderSystem.getShaderTexture(0);
+        try {
+            shader.safeGetUniform("RingView").set(view);
+            shader.safeGetUniform("RingPhase").set((float) ((time.animationSeconds() * tilesPerSecond) % 1));
+            shader.safeGetUniform("LayerOpacity").set(opacity);
+            RenderSystem.setShaderTexture(0, texture);
+            RenderSystem.setShader(() -> shader);
+            RenderSystem.defaultBlendFunc();
+            SkyMesh.drawDome(buffer);
+        } finally {
+            RenderSystem.setShaderTexture(0, previous);
+        }
     }
 }
 `;
@@ -364,6 +510,118 @@ final class PlanetLayer implements SkyLayer {
 `;
   }
 
+  function constellationInstance({ stars, links }, textureId) {
+    const members = stars.map((star, index) => {
+      if (!star) return "null";
+      const texture = star.texture ? '"' + textureId(star.texture, index) + '"' : "null";
+      const args = [point(star.center), point(star.right), point(star.down), hex(star.color), texture];
+      return "new ConstellationLayer.Star(" + args.join(", ") + ")";
+    });
+    const pairs = btoa(String.fromCharCode(...links.flat()));
+    return `new ConstellationLayer(new ConstellationLayer.Star[]{
+                ${members.join(",\n                ")}
+            }, "${pairs}")`;
+  }
+
+  function constellation(packageName) {
+    return `package ${packageName};
+
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.BufferBuilder;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import com.mojang.blaze3d.vertex.VertexFormat;
+import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.resources.ResourceLocation;
+import org.joml.Matrix4f;
+
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import ${packageName}.SkyMesh.Color;
+import ${packageName}.SkyMesh.Point;
+
+final class ConstellationLayer implements SkyLayer {
+    private static final Color LINE_COLOR = Color.rgb(0xFFFFFF);
+    private final Star[] stars;
+    private final byte[] links;
+    private final List<Star> solid = new ArrayList<>();
+    private final Map<ResourceLocation, List<Star>> materials = new LinkedHashMap<>();
+
+    ConstellationLayer(Star[] stars, String encodedLinks) {
+        this.stars = stars;
+        links = Base64.getDecoder().decode(encodedLinks);
+        for (Star star : stars) {
+            if (star == null) continue;
+            if (star.texture == null) solid.add(star);
+            else materials.computeIfAbsent(star.texture, key -> new ArrayList<>()).add(star);
+        }
+    }
+
+    @Override
+    public void render(BufferBuilder buffer, Matrix4f view, FrameTime time, float opacity) {
+        if (links.length > 0) {
+            SkyMesh.beginColor(buffer, VertexFormat.Mode.DEBUG_LINES);
+            for (byte index : links) {
+                SkyMesh.emit(buffer, view, stars[index].center, LINE_COLOR, ${SkyConstellation.lineOpacity} * opacity);
+            }
+            SkyMesh.draw(buffer);
+        }
+        if (!solid.isEmpty()) {
+            SkyMesh.beginColor(buffer, VertexFormat.Mode.QUADS);
+            for (Star star : solid) {
+                star.drawSolid(buffer, view, 1, ${SkyConstellation.haloOpacity} * opacity);
+                star.drawSolid(buffer, view, ${SkyConstellation.coreScale}, opacity);
+            }
+            SkyMesh.draw(buffer);
+        }
+        if (materials.isEmpty()) return;
+
+        int previousTexture = RenderSystem.getShaderTexture(0);
+        RenderSystem.setShader(GameRenderer::getPositionTexShader);
+        RenderSystem.defaultBlendFunc();
+        RenderSystem.setShaderColor(1, 1, 1, opacity);
+        try {
+            for (var material : materials.entrySet()) {
+                RenderSystem.setShaderTexture(0, material.getKey());
+                buffer.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX);
+                for (Star star : material.getValue()) star.drawTexture(buffer, view);
+                SkyMesh.draw(buffer);
+            }
+        } finally {
+            RenderSystem.setShaderTexture(0, previousTexture);
+            RenderSystem.setShaderColor(1, 1, 1, 1);
+        }
+    }
+
+    record Star(Point center, Point right, Point down, Color color, ResourceLocation texture) {
+        private static final int[][] CORNERS = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
+
+        Star(Point center, Point right, Point down, int rgb, String texture) {
+            this(center, right, down, Color.rgb(rgb), texture == null ? null : ResourceLocation.tryParse(texture));
+        }
+
+        void drawSolid(BufferBuilder buffer, Matrix4f view, double scale, double opacity) {
+            for (int[] corner : CORNERS) {
+                Point position = center.offset(right, corner[0] * scale).offset(down, corner[1] * scale);
+                SkyMesh.emit(buffer, view, position, color, opacity);
+            }
+        }
+
+        void drawTexture(BufferBuilder buffer, Matrix4f view) {
+            for (int[] corner : CORNERS) {
+                Point position = center.offset(right, corner[0]).offset(down, corner[1]);
+                buffer.vertex(view, (float) position.x(), (float) position.y(), (float) position.z())
+                        .uv((corner[0] + 1) * 0.5F, (corner[1] + 1) * 0.5F).endVertex();
+            }
+        }
+    }
+}
+`;
+  }
+
   function mesh(packageName) {
     return `package ${packageName};
 
@@ -402,10 +660,37 @@ final class SkyMesh {
                 -Math.cos(angle) * Math.cos(elevation) * radius);
     }
 
+    static void drawDome(BufferBuilder buffer) {
+        buffer.begin(VertexFormat.Mode.TRIANGLES, DefaultVertexFormat.POSITION);
+        for (int row = 0; row < BANDS; row++) {
+            for (int slice = 0; slice < SLICES; slice++) {
+                Point a = DOME[row][slice];
+                Point b = DOME[row][slice + 1];
+                Point c = DOME[row + 1][slice + 1];
+                Point d = DOME[row + 1][slice];
+                emit(buffer, a);
+                emit(buffer, b);
+                emit(buffer, c);
+                emit(buffer, a);
+                emit(buffer, c);
+                emit(buffer, d);
+            }
+        }
+        draw(buffer);
+    }
+
+    private static void emit(BufferBuilder buffer, Point point) {
+        buffer.vertex(point.x(), point.y(), point.z()).endVertex();
+    }
+
     static void beginColor(BufferBuilder buffer) {
+        beginColor(buffer, VertexFormat.Mode.TRIANGLES);
+    }
+
+    static void beginColor(BufferBuilder buffer, VertexFormat.Mode mode) {
         RenderSystem.setShader(GameRenderer::getPositionColorShader);
         RenderSystem.defaultBlendFunc();
-        buffer.begin(VertexFormat.Mode.TRIANGLES, DefaultVertexFormat.POSITION_COLOR);
+        buffer.begin(mode, DefaultVertexFormat.POSITION_COLOR);
     }
 
     static void draw(BufferBuilder buffer) {
@@ -452,5 +737,6 @@ final class SkyMesh {
 `;
   }
 
-  globalThis.ForgeSkyLayers = Object.freeze({ gradient, vanillaBackground, stars, aurora, planet, mesh, region });
+  globalThis.ForgeSkyLayers = Object.freeze({ gradient, vanillaBackground, stars, aurora, planet, ring, constellation, constellationInstance,
+    mesh, region, auroraMotion });
 })();
